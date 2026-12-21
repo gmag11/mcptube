@@ -33,6 +33,40 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 9093
 
+    # Authentication (scaffold only — not enforced yet)
+    auth_enabled: bool = Field(
+        default=False,
+        description="Enable authentication. Disabled by default; providers are not implemented yet.",
+    )
+    auth_provider: str = Field(
+        default="none",
+        description="Authentication provider: none or oidc (scaffold only).",
+    )
+    oidc_issuer_url: str | None = Field(
+        default=None,
+        description="OIDC issuer URL for future login integration.",
+    )
+    oidc_client_id: str | None = Field(
+        default=None,
+        description="OIDC client ID for future login integration.",
+    )
+    oidc_client_secret: str | None = Field(
+        default=None,
+        description="OIDC client secret for future login integration.",
+    )
+    oidc_scopes: str = Field(
+        default="openid profile email",
+        description="Space-separated OIDC scopes requested during login.",
+    )
+    oidc_redirect_path: str = Field(
+        default="/auth/callback",
+        description="Callback path reserved for the future OIDC flow.",
+    )
+    auth_session_secret: str | None = Field(
+        default=None,
+        description="Secret reserved for signing future session cookies.",
+    )
+
     # LLM (BYOK — used in CLI mode, wired up later)
     default_model: str = "gpt-4o"
     llm_api_base: str | None = Field(

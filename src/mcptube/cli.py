@@ -618,7 +618,14 @@ def serve(
     reload: bool = typer.Option(False, "--reload", help="Enable hot-reload for development."),
 ) -> None:
     """Start the mcptube MCP server."""
+    from mcptube.auth import build_auth_provider
     from mcptube.server import mcp
+
+    try:
+        build_auth_provider(settings)
+    except (NotImplementedError, RuntimeError, ValueError) as e:
+        typer.echo(f"❌ {e}", err=True)
+        raise typer.Exit(code=1)
 
     if stdio:
         typer.echo("Starting mcptube MCP server (stdio)...", err=True)
