@@ -282,6 +282,11 @@ class EmbeddingGemmaOnnxBackend(EmbeddingBackend):
                 )
             elif name == "token_type_ids":
                 feed[name] = np.zeros_like(input_ids)
+            elif name in {"image_features", "video_features", "audio_features"}:
+                # Text-only inputs pass empty modality feature tensors to
+                # the unified ONNX graph without loading their encoders.
+                feature_dim = model_input.shape[-1] if model_input.shape else 512
+                feed[name] = np.zeros((0, int(feature_dim)), dtype=np.float32)
             else:
                 raise EmbeddingError(f"Unsupported ONNX model input: {name}")
 
