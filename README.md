@@ -275,6 +275,7 @@ Exposes all subsystems as tools consumable by any MCP-compatible client. Report 
 
 - **Python 3.12 or 3.13**
 - **ffmpeg** — required for frame extraction ([install guide](https://ffmpeg.org/download.html))
+- **Node.js, Deno, or Bun** — required by yt-dlp's JavaScript challenge solver for some YouTube videos (`yt-dlp-ejs` is installed as a Python dependency)
 
 ### Recommended: pipx
 
@@ -298,7 +299,7 @@ mcptube --help
 
 ### Docker (server mode)
 
-The repository includes a `Dockerfile`, `docker-compose.yaml`, and a `setup-mcptube.sh` helper. The image builds this fork from source using `uv` and bundles Python 3.12, ffmpeg, and yt-dlp.
+The repository includes a `Dockerfile`, `docker-compose.yaml`, and a `setup-mcptube.sh` helper. The image builds this fork from source using `uv` and bundles Python 3.12, ffmpeg, Deno (for yt-dlp JS challenges), `yt-dlp`, and `yt-dlp-ejs`.
 
 ```bash
 cp .env.example .env    # optional: add your BYOK LLM API keys
@@ -695,6 +696,9 @@ All settings can be overridden via environment variables prefixed with `MCPTUBE_
 | Server host | `127.0.0.1` | `MCPTUBE_HOST` |
 | Server port | `9093` | `MCPTUBE_PORT` |
 | Default LLM model | `gpt-4o` | `MCPTUBE_DEFAULT_MODEL` |
+| LLM API base URL | provider default | `MCPTUBE_LLM_API_BASE` |
+| Command Code model | `deepseek/deepseek-v4.1-flash` | `MCPTUBE_COMMANDCODE_MODEL` |
+| LLM session ID | generated UUID | `MCPTUBE_LLM_SESSION_ID` |
 | Embeddings enabled | `false` | `MCPTUBE_EMBEDDING_ENABLED` |
 | Embedding model | `google/embeddinggemma-2` | `MCPTUBE_EMBEDDING_MODEL` |
 | Model revision | `main` | `MCPTUBE_EMBEDDING_REVISION` |
@@ -727,6 +731,26 @@ docker compose up -d
 
 Set `MCPTUBE_EMBEDDING_ENABLED=true` in `.env` to activate it inside the container.
 
+### YouTube Cookies (Optional)
+
+Some YouTube videos require cookies (sign-in/bot checks, age restrictions, private or members-only content). Create a Netscape-format `cookies.txt` in the project root and fill it from your browser session.
+
+- **Local runs**: `./cookies.txt` (or `<data_dir>/cookies.txt`) is used automatically when non-empty; override with `MCPTUBE_YTDLP_COOKIES=/path/to/cookies.txt`.
+- **Docker**: mount the file at `/home/mcptube/.mcptube/cookies.txt` inside the persistent data dir (the image defaults `MCPTUBE_YTDLP_COOKIES=/home/mcptube/.mcptube/cookies.txt`). Read-only mounts are supported:
+
+```bash
+# docker compose: uncomment this volume in docker-compose.yaml
+# - ./cookies.txt:/home/mcptube/.mcptube/cookies.txt:ro
+
+docker run --rm \
+  -p 127.0.0.1:9093:9093 \
+  -v mcptube-data:/home/mcptube/.mcptube \
+  -v "$(pwd)/cookies.txt:/home/mcptube/.mcptube/cookies.txt:ro" \
+  mcptube-mcptube
+```
+
+An empty or missing cookies file is ignored, so it never breaks yt-dlp.
+
 ### BYOK API Keys
 
 Set one or more to enable LLM features:
@@ -737,7 +761,23 @@ export OPENAI_API_KEY="sk-..."
 export GOOGLE_API_KEY="AI..."
 ```
 
-Auto-detection priority: Anthropic → OpenAI → Google.
+Auto-detection priority: Command Code → Anthropic → OpenAI → Google.
+
+### Command Code Provider API (GOAT / Pro / Max)
+
+MCPTube can use the [Command Code Provider API](https://commandcode.ai/docs/provider), which exposes OpenAI-compatible endpoints and requires a GOAT, Pro, or Max plan. Put the key in `.env` at the project root (MCPTube loads `.env` automatically for local CLI/server runs; Docker Compose injects it via `env_file`):
+
+```bash
+COMMANDCODE_API_KEY=your_command_code_api_key
+```
+
+Defaults when `COMMANDCODE_API_KEY` is set:
+
+- **Base URL**: `https://api.commandcode.ai/provider/v1` (override with `MCPTUBE_LLM_API_BASE`)
+- **Model**: `deepseek/deepseek-v4.1-flash` (override with `MCPTUBE_COMMANDCODE_MODEL`)
+- **Session header**: MCPTube sends `CommandCode-Session-Id` automatically for session affinity (override with `MCPTUBE_LLM_SESSION_ID`)
+
+Every LLM call (chat, classification, wiki extraction, vision frame descriptions) is routed through the same resolved provider configuration.
 
 ---
 
