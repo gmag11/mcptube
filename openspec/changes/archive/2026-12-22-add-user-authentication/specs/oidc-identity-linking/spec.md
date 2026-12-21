@@ -63,6 +63,14 @@ The system SHALL allow an authenticated local user to unlink their linked OIDC i
 - **WHEN** a user has unlinked their OIDC identity
 - **THEN** their local username and password still authenticate them and their sessions remain under their control
 
+#### Scenario: Administrator unlink re-enables local password sign-in
+- **WHEN** an administrator unlinks their OIDC identity while local username/password sign-in is disabled
+- **THEN** the system automatically re-enables local password sign-in and reports it in auth status so the administrator cannot be locked out of local access
+
+#### Scenario: Non-administrator unlink does not change global local sign-in
+- **WHEN** a non-administrator unlinks their OIDC identity while local password sign-in is disabled
+- **THEN** the global local sign-in setting remains disabled
+
 ### Requirement: Identity resolution by immutable subject
 The system SHALL key OIDC identity links by provider issuer and immutable subject claim, and MUST NOT automatically link or match accounts by email address or username claims.
 

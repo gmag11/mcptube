@@ -68,3 +68,9 @@
 - [x] 9.2 Reject local login and registration when local password sign-in is disabled, keep OIDC login working, add CLI `mcptube auth set-local-login on|off`, and add tests for rejection/restoration/OIDC continuity
 - [x] 9.3 Update login and account UI to hide local login/password-change controls when disabled, add admin toggle with warning, and verify browser smoke tests
 - [x] 9.4 Document `MCPTUBE_AUTH_LOCAL_ENABLED`, admin toggles and recovery workflow in `.env.example` and `README.md`
+
+
+## 10. Administrator unlink lockout protection
+
+- [x] 10.1 Automatically re-enable local username/password sign-in when an administrator unlinks their OIDC identity, without changing the setting for non-admin unlinks, and return the effective state to the account UI
+- [x] 10.2 Update the account unlink confirmation/toast for the auto-re-enable behavior and add backend/UI tests plus documentation
