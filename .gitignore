@@ -13,6 +13,13 @@ build/
 venv/
 env/
 
+#agents
+.claude/
+.omp/
+.pi/
+.github/prompts/
+.github/skills/
+
 # IDE
 .vscode/
 .idea/
@@ -44,5 +51,6 @@ dist/
 *.log
 *.txt
 *.html
+!src/mcptube/web/static/index.html
 
 test.md

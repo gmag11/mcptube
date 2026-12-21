@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0B1220">
+  <meta name="description" content="MCPTube dashboard — explore transcripts, wiki pages, embeddings, reports and video discovery.">
+  <title>MCPTube — Knowledge Explorer</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <section class="auth-gate" id="auth-gate" aria-labelledby="login-title" hidden>
+    <div class="auth-card panel panel-pad">
+      <div class="auth-brand">
+        <span class="brand-mark" aria-hidden="true">M</span>
+        <div>
+          <p class="auth-brand-name">MCPTube</p>
+          <p class="auth-brand-tagline">Knowledge Explorer</p>
+        </div>
+      </div>
+      <div>
+        <h1 id="login-title" class="auth-title">Sign in</h1>
+        <p class="auth-subtitle">Use your local account or your connected identity provider.</p>
+      </div>
+      <p class="form-error" id="login-error" role="alert" hidden></p>
+      <form id="login-form" class="auth-form" novalidate>
+        <div class="field">
+          <label for="login-username">Username</label>
+          <input id="login-username" name="username" type="text" autocomplete="username" required autofocus>
+        </div>
+        <div class="field">
+          <label for="login-password">Password</label>
+          <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+        </div>
+        <button type="submit" class="btn btn-primary auth-submit" id="login-submit">Sign in</button>
+      </form>
+      <div class="auth-divider" id="auth-divider" hidden><span>or</span></div>
+      <a class="btn btn-secondary auth-oidc" id="oidc-login-link" href="/auth/oidc/login" hidden>Continue with OIDC</a>
+      <div class="auth-switch" id="auth-register-switch" hidden>
+        <button type="button" class="link-button" id="register-toggle">Create a local account</button>
+      </div>
+      <form id="register-form" class="auth-form" hidden novalidate>
+        <div class="auth-form-head">
+          <h2>Create a local account</h2>
+          <p>Register a new local account on this server.</p>
+        </div>
+        <div class="field">
+          <label for="register-username">Username</label>
+          <input id="register-username" name="username" type="text" autocomplete="username" minlength="2" maxlength="64" required>
+        </div>
+        <div class="field">
+          <label for="register-display-name">Display name (optional)</label>
+          <input id="register-display-name" name="display_name" type="text" autocomplete="name" maxlength="100">
+        </div>
+        <div class="field">
+          <label for="register-password">Password</label>
+          <input id="register-password" name="password" type="password" autocomplete="new-password" minlength="8" required>
+          <p class="field-hint">At least 8 characters.</p>
+        </div>
+        <div class="field">
+          <label for="register-confirm">Confirm password</label>
+          <input id="register-confirm" name="confirm_password" type="password" autocomplete="new-password" minlength="8" required>
+        </div>
+        <p class="form-error" id="register-error" role="alert" hidden></p>
+        <button type="submit" class="btn btn-primary auth-submit" id="register-submit">Create account</button>
+      </form>
+      <p class="auth-footnote" id="auth-footnote">Local accounts are managed by the server administrator.</p>
+    </div>
+  </section>
+
+  <div class="app-shell" id="app-shell" hidden>
+    <aside class="sidebar" aria-label="Primary navigation">
+      <a class="brand" href="#/overview" aria-label="MCPTube overview">
+        <span class="brand-mark" aria-hidden="true">M</span>
+        <span class="brand-copy">
+          <span class="brand-name">MCPTube</span>
+          <span class="brand-tagline">Knowledge Explorer</span>
+        </span>
+      </a>
+
+      <nav class="sidebar-nav" aria-label="Workspace">
+        <p class="nav-section" id="nav-workspace">WORKSPACE</p>
+        <ul class="nav-list" aria-labelledby="nav-workspace">
+          <li><a class="nav-link" href="#/overview" data-route="overview"><span class="nav-icon" aria-hidden="true">◈</span><span>Overview</span></a></li>
+          <li><a class="nav-link" href="#/search" data-route="search"><span class="nav-icon" aria-hidden="true">⌕</span><span>Search</span></a></li>
+          <li><a class="nav-link" href="#/library" data-route="library"><span class="nav-icon" aria-hidden="true">▷</span><span>Video Library</span></a></li>
+          <li><a class="nav-link" href="#/wiki" data-route="wiki"><span class="nav-icon" aria-hidden="true">▤</span><span>Wiki Pages</span></a></li>
+          <li><a class="nav-link" href="#/ask" data-route="ask"><span class="nav-icon" aria-hidden="true">✦</span><span>Ask Wiki</span></a></li>
+          <li><a class="nav-link" href="#/embeddings" data-route="embeddings"><span class="nav-icon" aria-hidden="true">◉</span><span>Embeddings</span></a></li>
+        </ul>
+      </nav>
+
+      <nav class="sidebar-nav" aria-label="Insights">
+        <p class="nav-section" id="nav-insights">INSIGHTS</p>
+        <ul class="nav-list" aria-labelledby="nav-insights">
+          <li><a class="nav-link" href="#/reports" data-route="reports"><span class="nav-icon" aria-hidden="true">◫</span><span>Reports</span></a></li>
+          <li><a class="nav-link" href="#/discovery" data-route="discovery"><span class="nav-icon" aria-hidden="true">◎</span><span>Discovery</span></a></li>
+        </ul>
+      </nav>
+
+      <div class="sidebar-status" id="sidebar-status" aria-live="polite">
+        <p class="status-kicker">EMBEDDINGS</p>
+        <p class="status-line"><span class="status-dot" id="sidebar-status-dot" aria-hidden="true"></span><span id="sidebar-status-label">Loading…</span></p>
+        <div class="progress-track" aria-hidden="true"><div class="progress-value" id="sidebar-progress"></div></div>
+        <p class="status-meta" id="sidebar-status-meta">Reading index status</p>
+      </div>
+
+      <button class="sidebar-user" type="button" popovertarget="account-menu" aria-label="Open workspace and navigation menu">
+        <span class="avatar" id="sidebar-avatar" aria-hidden="true">MC</span>
+        <span class="user-copy">
+          <span class="user-name" id="sidebar-user-name">Local workspace</span>
+          <span class="user-workspace" id="sidebar-auth-note">No authentication</span>
+        </span>
+        <span class="user-settings" aria-hidden="true">⚙</span>
+      </button>
+    </aside>
+
+    <div class="app-main">
+      <header class="topbar">
+        <div class="mobile-bar">
+          <a class="brand brand-mobile" href="#/overview" aria-label="MCPTube overview">
+            <span class="brand-mark" aria-hidden="true">M</span>
+            <span class="brand-name">MCPTube</span>
+          </a>
+          <button class="avatar-button" id="mobile-avatar" type="button" popovertarget="account-menu" aria-label="Open workspace and navigation menu">MC</button>
+        </div>
+        <div class="topbar-inner">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <span>Workspace</span><span aria-hidden="true">/</span><span id="breadcrumb-current" aria-current="page">Overview</span>
+          </nav>
+          <div class="topbar-actions">
+            <span class="sync-status" id="sync-status"><span aria-hidden="true">●</span> <span id="sync-text">Loading…</span></span>
+            <search class="quick-search">
+              <form id="quick-search-form" action="#/search" method="get" role="search">
+                <label class="sr-only" for="quick-search-input">Quick search</label>
+                <span class="quick-search-icon" aria-hidden="true">⌕</span>
+                <input id="quick-search-input" name="q" type="search" placeholder="Quick search" autocomplete="off">
+                <kbd aria-hidden="true">⌘K</kbd>
+              </form>
+            </search>
+          </div>
+        </div>
+      </header>
+
+      <main id="main-content" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <nav class="bottom-nav" id="bottom-nav" aria-label="Mobile navigation">
+    <a class="bottom-link" href="#/overview" data-bottom-route="overview"><span aria-hidden="true">◈</span><span>Home</span></a>
+    <a class="bottom-link" href="#/search" data-bottom-route="search"><span aria-hidden="true">⌕</span><span>Search</span></a>
+    <a class="bottom-link" href="#/library" data-bottom-route="library"><span aria-hidden="true">▷</span><span>Library</span></a>
+    <a class="bottom-link" href="#/wiki" data-bottom-route="wiki"><span aria-hidden="true">▤</span><span>Wiki</span></a>
+    <a class="bottom-link" href="#/ask" data-bottom-route="ask"><span aria-hidden="true">✦</span><span>Ask</span></a>
+  </nav>
+
+  <div id="account-menu" popover class="account-menu" aria-label="Workspace menu">
+    <div class="account-menu-head">
+      <span class="avatar" id="menu-avatar" aria-hidden="true">MC</span>
+      <div>
+        <p class="account-menu-name" id="menu-user-name">Local workspace</p>
+        <p class="account-menu-meta" id="menu-auth-note">Authentication not enabled</p>
+      </div>
+    </div>
+    <nav aria-label="All pages">
+      <p class="menu-label">PAGES</p>
+      <ul class="menu-list">
+        <li><a href="#/overview" data-menu-link>Overview</a></li>
+        <li><a href="#/search" data-menu-link>Search</a></li>
+        <li><a href="#/library" data-menu-link>Video Library</a></li>
+        <li><a href="#/wiki" data-menu-link>Wiki Pages</a></li>
+        <li><a href="#/ask" data-menu-link>Ask Wiki</a></li>
+        <li><a href="#/embeddings" data-menu-link>Embeddings &amp; Index</a></li>
+        <li><a href="#/reports" data-menu-link>Reports</a></li>
+        <li><a href="#/discovery" data-menu-link>Discovery</a></li>
+      </ul>
+    </nav>
+    <div class="account-menu-auth" id="account-menu-auth" hidden>
+      <p class="menu-label">ACCOUNT</p>
+      <ul class="menu-list">
+        <li><a href="#/account" data-menu-link>Account &amp; security</a></li>
+      </ul>
+      <button type="button" class="btn btn-secondary btn-small account-logout" id="menu-logout">Sign out</button>
+    </div>
+  </div>
+
+  <dialog id="token-dialog" class="dialog" aria-labelledby="token-dialog-title" closedby="any">
+    <div class="dialog-body">
+      <div class="dialog-head">
+        <div>
+          <h1 id="token-dialog-title">Personal access token created</h1>
+          <p class="dialog-subtitle">Copy it now — it will not be shown again.</p>
+        </div>
+        <button type="button" class="icon-button" data-close-dialog aria-label="Close token dialog">×</button>
+      </div>
+      <div class="field">
+        <label for="token-dialog-value">Token</label>
+        <input id="token-dialog-value" type="text" readonly class="token-value" autocomplete="off">
+      </div>
+      <p class="field-hint">Use it as <code>Authorization: Bearer &lt;token&gt;</code> for the MCP endpoint and API.</p>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-primary" id="token-dialog-copy">Copy token</button>
+        <button type="button" class="btn btn-secondary" data-close-dialog>Done</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="add-video-dialog" class="dialog" aria-labelledby="add-video-title" closedby="any">
+    <div class="dialog-body">
+      <div class="dialog-head">
+        <div>
+          <h1 id="add-video-title">Add video</h1>
+          <p class="dialog-subtitle">Ingest a YouTube video and build its wiki pages.</p>
+        </div>
+        <button type="button" class="icon-button" data-close-dialog aria-label="Close add video dialog">×</button>
+      </div>
+      <form id="add-video-form" action="/api/videos" method="post">
+        <div class="field">
+          <label for="add-video-url">YouTube URL</label>
+          <input id="add-video-url" name="url" type="text" inputmode="url" required autocomplete="off" placeholder="https://www.youtube.com/watch?v=…" autofocus>
+          <p class="field-hint">Supports youtube.com/watch, youtu.be and /embed/ links.</p>
+        </div>
+        <div class="field">
+          <label class="checkbox-label"><input id="add-video-text-only" name="text_only" type="checkbox"> Skip vision frame analysis (faster, cheaper)</label>
+        </div>
+        <p class="form-error" id="add-video-error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button type="button" class="btn btn-secondary" data-close-dialog>Cancel</button>
+          <button type="submit" class="btn btn-primary" id="add-video-submit">Add video</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <dialog id="confirm-dialog" class="dialog dialog-small" aria-labelledby="confirm-title" closedby="any">
+    <div class="dialog-body">
+      <h1 id="confirm-title">Confirm action</h1>
+      <p class="dialog-text" id="confirm-text"></p>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-secondary" id="confirm-cancel" autofocus>Cancel</button>
+        <button type="button" class="btn btn-danger" id="confirm-accept">Confirm</button>
+      </div>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

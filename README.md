@@ -461,22 +461,72 @@ mcptube wiki toc
 
 The JSON API is available under `/api/*` (for example `GET /api/overview`, `GET /api/search?q=...`, `POST /api/videos`). The dashboard supersedes mock-only design elements from the FigCraft source such as saved searches, playlist import, log viewers and unsupported filters; only operations backed by the service layer are exposed.
 
-### Authentication (scaffold only)
+### Authentication
 
-Authentication is **not enforced yet**. Configuration fields are prepared for a future provider-based implementation, including OIDC:
+Authentication is **disabled by default** (`MCPTUBE_AUTH_ENABLED=false`). When enabled, the dashboard, `/api/*` and `/mcp` require authentication, while the current unauthenticated behavior is unchanged when disabled.
+
+#### Local accounts
+
+Local accounts use username/password credentials with scrypt password hashes stored in `<data_dir>/auth.db`. Sessions are server-side, delivered as `HttpOnly`/`SameSite=Lax` cookies (marked `Secure` when `MCPTUBE_PUBLIC_URL` is HTTPS), and mutating API calls require an `X-CSRF-Token` header.
+
+- The **first local user created is automatically an administrator** (whether created through registration or CLI).
+- Local self-registration is controlled by `MCPTUBE_AUTH_ALLOW_REGISTRATION` (default `true`) and can be disabled/enabled at runtime by an administrator in **Account → Administration**. When disabled, `POST /api/auth/register` returns HTTP 403 and the login page hides the registration form.
+- Local username/password sign-in is controlled by `MCPTUBE_AUTH_LOCAL_ENABLED` (default `true`) and can also be disabled/enabled at runtime by an administrator. Disabling it blocks password login and registration while keeping OIDC login available. Existing sessions remain until logout/expiry, and CLI commands remain available as break-glass recovery.
+- Admins can also toggle both settings with `mcptube auth set-registration on|off` and `mcptube auth set-local-login on|off`.
+
+CLI administration:
+
+| Command | Description |
+|---------|-------------|
+| `mcptube auth create-user <username> [--display-name ...] [--email ...]` | Create a local account (interactive password prompt; first user is admin) |
+| `mcptube auth set-password <username>` | Reset password and revoke sessions/tokens |
+| `mcptube auth list-users` | List accounts with status and role |
+| `mcptube auth disable-user <username>` / `enable-user <username>` | Disable or re-enable an account |
+| `mcptube auth create-token <username> [--name ...] [--expires-in-days N]` | Create a personal access token (printed once) |
+| `mcptube auth set-registration on\|off` | Toggle local self-registration |
+| `mcptube auth set-local-login on\|off` | Toggle local username/password sign-in |
+
+#### Authentik / OIDC
+
+OIDC is enabled when `MCPTUBE_OIDC_ISSUER_URL`, `MCPTUBE_OIDC_CLIENT_ID` and `MCPTUBE_OIDC_CLIENT_SECRET` are all set. In Authentik create an OAuth2/OIDC confidential provider (Authorization Code grant, scopes `openid profile email`) and register **both** redirect URIs:
+
+- `{MCPTUBE_PUBLIC_URL}{MCPTUBE_OIDC_REDIRECT_PATH}` (default `/auth/callback`) for dashboard login and account linking.
+- `{MCPTUBE_PUBLIC_URL}{MCPTUBE_OIDC_MCP_REDIRECT_PATH}` (default `/auth/mcp/callback`) for MCP OAuth clients.
+
+OIDC identities are **never auto-provisioned or matched by email**. Sign in locally first, open **Account**, and click **Link Authentik** to bind the OIDC subject to your local user. OIDC login (dashboard and MCP OAuth) only succeeds for identities linked to an enabled local user. Unlinking is available from Account with confirmation and keeps local password login working.
+
+#### MCP authentication (OAuth and bearer token)
+
+When auth is enabled:
+
+- **OAuth**: MCP clients that support OAuth use the standard FastMCP metadata routes under `/.well-known/*` and the OIDC provider through the MCP proxy; only linked local users are authorized.
+- **Personal access tokens**: create a token in **Account → Personal access tokens** (or via CLI). Use it as `Authorization: Bearer mcpt_pat_...` against `/mcp` (and `/api/*`). Tokens are shown once, stored hashed, can have an expiry, and can be revoked at any time. Disabling or deleting a user invalidates their tokens.
+
+#### Reverse proxy and public URL
+
+TLS termination and the public domain are managed by your reverse proxy. Set `MCPTUBE_PUBLIC_URL` to the externally reachable HTTPS origin (for example `https://mcptube.example.com`) so OIDC redirect URIs, MCP OAuth metadata, and `Secure` cookies use the public origin. Proxy `/`, `/api/*`, `/static/*`, `/auth/*`, `/mcp`, and `/.well-known/*` to MCPTube, preserving `Host`, `Cookie`, `Set-Cookie`, `Authorization` and `Location` headers. Do not rely on untrusted forwarded headers for auth decisions; `MCPTUBE_PUBLIC_URL` is the source of truth.
+
+#### Configuration reference
 
 | Variable | Purpose |
 |----------|---------|
 | `MCPTUBE_AUTH_ENABLED` | Enable authentication (default `false`) |
-| `MCPTUBE_AUTH_PROVIDER` | Provider: `none` (default) or `oidc` |
-| `MCPTUBE_OIDC_ISSUER_URL` | OIDC issuer URL |
+| `MCPTUBE_PUBLIC_URL` | External HTTPS origin used behind the reverse proxy (required with OIDC) |
+| `MCPTUBE_AUTH_SESSION_TTL_HOURS` | Web session lifetime in hours (default `168`) |
+| `MCPTUBE_AUTH_COOKIE_SECURE` | Explicit Secure cookie override (defaults to HTTPS public URL) |
+| `MCPTUBE_AUTH_LOCAL_ENABLED` | Initial default for local password sign-in (default `true`) |
+| `MCPTUBE_AUTH_ALLOW_REGISTRATION` | Initial default for local self-registration (default `true`) |
+| `MCPTUBE_OIDC_ISSUER_URL` | OIDC issuer URL (for example Authentik application issuer) |
 | `MCPTUBE_OIDC_CLIENT_ID` / `MCPTUBE_OIDC_CLIENT_SECRET` | OIDC client credentials |
+| `MCPTUBE_OIDC_DISPLAY_NAME` | Label shown for the OIDC login button (default `Authentik`) |
 | `MCPTUBE_OIDC_SCOPES` | Requested scopes (default `openid profile email`) |
-| `MCPTUBE_OIDC_REDIRECT_PATH` | Reserved callback path (default `/auth/callback`) |
-| `MCPTUBE_AUTH_SESSION_SECRET` | Reserved session signing secret |
+| `MCPTUBE_OIDC_REDIRECT_PATH` | Dashboard OIDC callback path (default `/auth/callback`) |
+| `MCPTUBE_OIDC_MCP_REDIRECT_PATH` | MCP OAuth callback path (default `/auth/mcp/callback`) |
+| `MCPTUBE_AUTH_SESSION_SECRET` | Optional MCP OAuth token signing secret (defaults to OIDC client secret) |
 
-`mcptube.auth` defines the provider contract and configuration/status helpers; `GET /api/auth/status` reports the safe, secret-free state. Enabling auth before a provider is implemented fails closed at startup instead of running unprotected.
+Authentication settings are validated at startup and fail closed: partially configured OIDC settings or OIDC without `MCPTUBE_PUBLIC_URL` abort startup instead of running unprotected. `GET /api/auth/status` reports safe, secret-free status.
 
+**Bootstrap and rollback:** before exposing an auth-enabled instance, create the first admin with `mcptube auth create-user <name>` or register it immediately, then disable registration if desired. `auth.db` contains credentials, sessions, identity links and token hashes; back it up separately and restrict file permissions. To roll back, set `MCPTUBE_AUTH_ENABLED=false` and restart; accounts remain in `auth.db` for later re-enabling.
 
 ---
 

@@ -5,21 +5,42 @@ from __future__ import annotations
 import json
 import logging
 import mimetypes
+import secrets
 import time
 from collections.abc import Callable
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Response
 
-from mcptube.auth import get_auth_status
+from mcptube.auth import (
+    AuthService,
+    IdentityAlreadyLinkedError,
+    IdentityLinkConflictError,
+    InvalidPasswordError,
+    RegistrationDisabledError,
+    TooManyAttemptsError,
+    apply_session_cookie,
+    clear_session_cookie,
+    get_auth_status,
+    sanitize_next_path,
+    validate_auth_config,
+)
+from mcptube.auth_store import (
+    SESSION_COOKIE_NAME,
+    UserExistsError,
+    UserNotFoundError,
+    token_public,
+)
 from mcptube.config import settings
 from mcptube.embeddings import EmbeddingError
 from mcptube.ingestion.frames import FrameExtractionError
 from mcptube.ingestion.youtube import ExtractionError
 from mcptube.llm import LLMError
+from mcptube.oidc import OIDCClient, OIDCError
 from mcptube.service import (
     McpTubeService,
     VideoAlreadyExistsError,
@@ -258,6 +279,58 @@ def _resolve_page_type(value: str | None) -> WikiPageType | None:
     return WikiPageType(value)
 
 
+def _auth_required_response(request: Request, mutating: bool = False) -> Response | None:
+    """Enforce web/API auth when enabled; return an error response or None."""
+    if not settings.auth_enabled:
+        return None
+    service = AuthService(settings)
+    try:
+        ctx = service.resolve_request(request)
+    except Exception:
+        logger.exception("Authentication backend error")
+        return _error("Authentication service unavailable", 503, "auth_unavailable")
+    if ctx is None:
+        return JSONResponse(
+            {"error": "Authentication required", "code": "unauthorized"},
+            status_code=401,
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if mutating and not service.verify_csrf(request, ctx):
+        return _error("Invalid CSRF token", 403, "csrf_failed")
+    request.state.auth = ctx
+    return None
+
+
+def _protected(*, mutating: bool = False):
+    """Decorate a custom route so it requires authentication when enabled."""
+
+    def decorator(fn):
+        @wraps(fn)
+        async def wrapper(request: Request) -> Response:
+            failure = _auth_required_response(request, mutating=mutating)
+            if failure is not None:
+                return failure
+            return await fn(request)
+
+        return wrapper
+
+    return decorator
+
+
+async def _json_body(request: Request) -> dict[str, Any] | None:
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, ValueError):
+        return None
+    return body if isinstance(body, dict) else None
+
+
+def _oidc_error_redirect(code: str, mode: str = "login") -> RedirectResponse:
+    if mode == "link":
+        return RedirectResponse(f"/?auth_error={code}#/account", status_code=302)
+    return RedirectResponse(f"/?auth_error={code}", status_code=302)
+
+
 def register_web_routes(mcp, get_service: Callable[[], McpTubeService]) -> None:
     """Register the dashboard HTML, static assets, and JSON API on FastMCP."""
 
@@ -294,7 +367,412 @@ def register_web_routes(mcp, get_service: Callable[[], McpTubeService]) -> None:
     async def api_auth_status(request: Request) -> Response:
         return JSONResponse(get_auth_status())
 
+    @mcp.custom_route("/api/auth/login", methods=["POST"], include_in_schema=False)
+    async def api_auth_login(request: Request) -> Response:
+        if not settings.auth_enabled:
+            return _error("Authentication is disabled", 400, "auth_disabled")
+        body = await _json_body(request)
+        if body is None:
+            return _error("Request body must be a JSON object")
+        username = str(body.get("username", "")).strip()
+        password = str(body.get("password", ""))
+        if not username or not password:
+            return _error("Invalid username or password", 401, "invalid_credentials")
+        service = AuthService(settings)
+        if not service.local_login_enabled():
+            return _error(
+                "Username and password sign-in is disabled",
+                403,
+                "local_login_disabled",
+            )
+        try:
+            user = await run_in_threadpool(
+                service.authenticate_local,
+                username,
+                password,
+                client_key=service.client_key(request),
+            )
+        except TooManyAttemptsError as exc:
+            return JSONResponse(
+                {"error": str(exc), "code": "too_many_attempts"},
+                status_code=429,
+            )
+        if user is None:
+            return _error("Invalid username or password", 401, "invalid_credentials")
+        raw_token = await run_in_threadpool(service.create_session, user)
+        ctx = service.session_from_token(raw_token)
+        assert ctx is not None
+        response = JSONResponse({
+            "user": service.user_payload(ctx),
+            "csrf_token": ctx.csrf_token,
+            "auth": get_auth_status(),
+        })
+        apply_session_cookie(response, settings, raw_token, request=request)
+        return response
+
+    @mcp.custom_route("/api/auth/register", methods=["POST"], include_in_schema=False)
+    async def api_auth_register(request: Request) -> Response:
+        if not settings.auth_enabled:
+            return _error("Authentication is disabled", 400, "auth_disabled")
+        service = AuthService(settings)
+        if not service.registration_enabled():
+            return _error("Registration of new users is disabled", 403, "registration_disabled")
+        body = await _json_body(request)
+        if body is None:
+            return _error("Request body must be a JSON object")
+        username = str(body.get("username", "")).strip()
+        password = str(body.get("password", ""))
+        display_name = str(body.get("display_name", "")).strip() or None
+        email = str(body.get("email", "")).strip() or None
+        if not username or not password:
+            return _error("Username and password are required")
+        try:
+            user = await run_in_threadpool(
+                service.register_user,
+                username,
+                password,
+                display_name=display_name,
+                email=email,
+            )
+        except RegistrationDisabledError as exc:
+            return _error(str(exc), 403, "registration_disabled")
+        except UserExistsError:
+            return _error("Username is already taken", 409, "username_exists")
+        except InvalidPasswordError as exc:
+            return _error(str(exc), 400, "invalid_password")
+        except ValueError as exc:
+            return _error(str(exc), 400, "invalid_request")
+        raw_token = await run_in_threadpool(service.create_session, user)
+        ctx = service.session_from_token(raw_token)
+        assert ctx is not None
+        response = JSONResponse(
+            {
+                "user": service.user_payload(ctx),
+                "csrf_token": ctx.csrf_token,
+                "auth": get_auth_status(),
+            },
+            status_code=201,
+        )
+        apply_session_cookie(response, settings, raw_token, request=request)
+        return response
+
+    @mcp.custom_route("/api/auth/me", methods=["GET"], include_in_schema=False)
+    @_protected()
+    async def api_auth_me(request: Request) -> Response:
+        if not settings.auth_enabled:
+            return JSONResponse({"authenticated": False, "auth": get_auth_status()})
+        service = AuthService(settings)
+        ctx = request.state.auth
+        return JSONResponse({
+            "authenticated": True,
+            "user": service.user_payload(ctx),
+            "csrf_token": ctx.csrf_token,
+            "auth": get_auth_status(),
+        })
+
+    @mcp.custom_route("/api/auth/logout", methods=["POST"], include_in_schema=False)
+    @_protected(mutating=True)
+    async def api_auth_logout(request: Request) -> Response:
+        if not settings.auth_enabled:
+            return JSONResponse({"status": "logged_out"})
+        service = AuthService(settings)
+        ctx = request.state.auth
+        if ctx.kind == "session":
+            raw_token = request.cookies.get(SESSION_COOKIE_NAME)
+            await run_in_threadpool(service.logout, raw_token)
+        response = JSONResponse({"status": "logged_out"})
+        clear_session_cookie(response, settings, request)
+        return response
+
+    @mcp.custom_route("/api/auth/password", methods=["POST"], include_in_schema=False)
+    @_protected(mutating=True)
+    async def api_auth_change_password(request: Request) -> Response:
+        if not settings.auth_enabled:
+            return _error("Authentication is disabled", 400, "auth_disabled")
+        body = await _json_body(request)
+        if body is None:
+            return _error("Request body must be a JSON object")
+        current_password = str(body.get("current_password", ""))
+        new_password = str(body.get("new_password", ""))
+        if not current_password or not new_password:
+            return _error("Current and new passwords are required")
+        service = AuthService(settings)
+        try:
+            await run_in_threadpool(
+                service.change_password,
+                request.state.auth,
+                current_password,
+                new_password,
+            )
+        except InvalidPasswordError as exc:
+            return _error(str(exc), 400, "invalid_password")
+        except UserNotFoundError as exc:
+            return _error(str(exc), 404, "not_found")
+        return JSONResponse({"status": "password_changed"})
+
+    @mcp.custom_route("/api/auth/tokens", methods=["GET"], include_in_schema=False)
+    @_protected()
+    async def api_auth_list_tokens(request: Request) -> Response:
+        if not settings.auth_enabled:
+            return JSONResponse({"items": []})
+        service = AuthService(settings)
+        tokens = await run_in_threadpool(service.list_tokens, request.state.auth.user.id)
+        return JSONResponse({"items": [token_public(token) for token in tokens]})
+
+    @mcp.custom_route("/api/auth/tokens", methods=["POST"], include_in_schema=False)
+    @_protected(mutating=True)
+    async def api_auth_create_token(request: Request) -> Response:
+        if not settings.auth_enabled:
+            return _error("Authentication is disabled", 400, "auth_disabled")
+        body = await _json_body(request)
+        if body is None:
+            return _error("Request body must be a JSON object")
+        name = str(body.get("name", "")).strip()
+        expires_raw = body.get("expires_in_days")
+        expires_in_days = None
+        if expires_raw not in (None, ""):
+            try:
+                expires_in_days = int(expires_raw)
+            except (TypeError, ValueError):
+                return _error("expires_in_days must be an integer")
+        service = AuthService(settings)
+        try:
+            raw_token, token = await run_in_threadpool(
+                service.create_token,
+                request.state.auth.user.id,
+                name,
+                expires_in_days=expires_in_days,
+            )
+        except (ValueError, RuntimeError) as exc:
+            return _error(str(exc), 400, "invalid_token_request")
+        return JSONResponse(
+            {"token": raw_token, "api_token": token_public(token)},
+            status_code=201,
+        )
+
+    @mcp.custom_route("/api/auth/tokens/{token_id}", methods=["DELETE"], include_in_schema=False)
+    @_protected(mutating=True)
+    async def api_auth_revoke_token(request: Request) -> Response:
+        if not settings.auth_enabled:
+            return _error("Authentication is disabled", 400, "auth_disabled")
+        try:
+            token_id = int(request.path_params["token_id"])
+        except (KeyError, ValueError):
+            return _error("Token not found", 404, "not_found")
+        service = AuthService(settings)
+        revoked = await run_in_threadpool(
+            service.revoke_token, request.state.auth.user.id, token_id
+        )
+        if not revoked:
+            return _error("Token not found", 404, "not_found")
+        return JSONResponse({"status": "revoked", "id": token_id})
+
+    @mcp.custom_route("/api/auth/oidc/unlink", methods=["POST"], include_in_schema=False)
+    @_protected(mutating=True)
+    async def api_auth_unlink_oidc(request: Request) -> Response:
+        if not settings.auth_enabled or not settings.oidc_configured:
+            return _error("OIDC is not configured", 400, "oidc_unavailable")
+        client = OIDCClient(settings)
+        service = AuthService(settings)
+        unlinked = await run_in_threadpool(
+            service.unlink_oidc, request.state.auth.user.id, client.provider_key
+        )
+        return JSONResponse({"status": "unlinked", "unlinked": unlinked})
+
+    @mcp.custom_route("/api/admin/registration", methods=["POST"], include_in_schema=False)
+    @_protected(mutating=True)
+    async def api_admin_registration(request: Request) -> Response:
+        if not settings.auth_enabled:
+            return _error("Authentication is disabled", 400, "auth_disabled")
+        body = await _json_body(request)
+        if body is None or not isinstance(body.get("enabled"), bool):
+            return _error("Body must include boolean 'enabled'")
+        service = AuthService(settings)
+        try:
+            enabled = await run_in_threadpool(
+                service.set_registration_enabled,
+                request.state.auth,
+                body["enabled"],
+            )
+        except PermissionError as exc:
+            return _error(str(exc), 403, "forbidden")
+        return JSONResponse({
+            "status": "updated",
+            "registration_enabled": enabled,
+            "auth": get_auth_status(),
+        })
+
+    @mcp.custom_route("/api/admin/local-login", methods=["POST"], include_in_schema=False)
+    @_protected(mutating=True)
+    async def api_admin_local_login(request: Request) -> Response:
+        if not settings.auth_enabled:
+            return _error("Authentication is disabled", 400, "auth_disabled")
+        body = await _json_body(request)
+        if body is None or not isinstance(body.get("enabled"), bool):
+            return _error("Body must include boolean 'enabled'")
+        service = AuthService(settings)
+        try:
+            enabled = await run_in_threadpool(
+                service.set_local_login_enabled,
+                request.state.auth,
+                body["enabled"],
+            )
+        except PermissionError as exc:
+            return _error(str(exc), 403, "forbidden")
+        return JSONResponse({
+            "status": "updated",
+            "local_enabled": enabled,
+            "auth": get_auth_status(),
+        })
+
+    @mcp.custom_route("/auth/oidc/login", methods=["GET"], include_in_schema=False)
+    async def oidc_login_start(request: Request) -> Response:
+        if not settings.auth_enabled or not settings.oidc_configured:
+            return _error("OIDC login is not available", 400, "oidc_unavailable")
+        try:
+            validate_auth_config(settings)
+        except (RuntimeError, ValueError) as exc:
+            return _error(str(exc), 503, "auth_misconfigured")
+        client = OIDCClient(settings)
+        service = AuthService(settings)
+        state = secrets.token_urlsafe(32)
+        nonce = secrets.token_urlsafe(32)
+        verifier = secrets.token_urlsafe(48)
+        next_path = sanitize_next_path(request.query_params.get("next"))
+        try:
+            authorization_url = await client.build_authorization_url(
+                config=settings,
+                state=state,
+                nonce=nonce,
+                code_verifier=verifier,
+            )
+        except OIDCError as exc:
+            logger.warning("OIDC discovery failed: %s", exc)
+            return _oidc_error_redirect("provider_unavailable")
+        service.store.purge_expired_oidc_states()
+        await run_in_threadpool(
+            service.store.save_oidc_state,
+            state=state,
+            nonce=nonce,
+            code_verifier=verifier,
+            provider=client.provider_key,
+            mode="login",
+            link_user_id=None,
+            next_path=next_path,
+        )
+        return RedirectResponse(authorization_url, status_code=302)
+
+    @mcp.custom_route("/auth/oidc/link", methods=["GET"], include_in_schema=False)
+    async def oidc_link_start(request: Request) -> Response:
+        if not settings.auth_enabled:
+            return _error("Authentication is disabled", 400, "auth_disabled")
+        if not settings.oidc_configured:
+            return _error("OIDC is not configured", 400, "oidc_unavailable")
+        service = AuthService(settings)
+        raw_session = request.cookies.get(SESSION_COOKIE_NAME)
+        ctx = service.session_from_token(raw_session) if raw_session else None
+        if ctx is None or ctx.kind != "session":
+            return _oidc_error_redirect("login_required", "link")
+        try:
+            validate_auth_config(settings)
+        except (RuntimeError, ValueError) as exc:
+            return _error(str(exc), 503, "auth_misconfigured")
+        client = OIDCClient(settings)
+        state = secrets.token_urlsafe(32)
+        nonce = secrets.token_urlsafe(32)
+        verifier = secrets.token_urlsafe(48)
+        try:
+            authorization_url = await client.build_authorization_url(
+                config=settings,
+                state=state,
+                nonce=nonce,
+                code_verifier=verifier,
+            )
+        except OIDCError as exc:
+            logger.warning("OIDC discovery failed: %s", exc)
+            return _oidc_error_redirect("provider_unavailable", "link")
+        await run_in_threadpool(
+            service.store.save_oidc_state,
+            state=state,
+            nonce=nonce,
+            code_verifier=verifier,
+            provider=client.provider_key,
+            mode="link",
+            link_user_id=ctx.user.id,
+            next_path="/account",
+        )
+        return RedirectResponse(authorization_url, status_code=302)
+
+    @mcp.custom_route(settings.oidc_redirect_path, methods=["GET"], include_in_schema=False)
+    async def oidc_callback(request: Request) -> Response:
+        if not settings.auth_enabled or not settings.oidc_configured:
+            return _error("OIDC is not configured", 400, "oidc_unavailable")
+        service = AuthService(settings)
+        state = request.query_params.get("state", "")
+        flow = await run_in_threadpool(service.store.consume_oidc_state, state)
+        if flow is None:
+            return _oidc_error_redirect("oidc_invalid_state")
+        mode = flow.mode
+        error = request.query_params.get("error")
+        code = request.query_params.get("code", "")
+        if error or not code:
+            return _oidc_error_redirect("oidc_denied" if error else "oidc_failed", mode)
+        client = OIDCClient(settings)
+        if flow.provider != client.provider_key:
+            return _oidc_error_redirect("oidc_invalid_state", mode)
+        try:
+            tokens = await client.exchange_code(
+                config=settings,
+                code=code,
+                code_verifier=flow.code_verifier,
+            )
+            claims = await client.verify_id_token(
+                str(tokens["id_token"]), expected_nonce=flow.nonce
+            )
+            identity = client.identity_from_claims(claims)
+        except OIDCError as exc:
+            logger.warning("OIDC callback failed: %s", exc)
+            return _oidc_error_redirect("oidc_failed", mode)
+
+        if mode == "login":
+            user = await run_in_threadpool(
+                service.store.get_linked_user, identity.provider, identity.subject
+            )
+            if user is None or not user.is_active:
+                return _oidc_error_redirect("oidc_unlinked", mode)
+            raw_token = await run_in_threadpool(service.create_session, user)
+            response = RedirectResponse(sanitize_next_path(flow.next_path), status_code=302)
+            apply_session_cookie(response, settings, raw_token, request=request)
+            return response
+
+        if mode == "link":
+            raw_session = request.cookies.get(SESSION_COOKIE_NAME)
+            current = service.session_from_token(raw_session) if raw_session else None
+            if current is None or current.kind != "session":
+                return _oidc_error_redirect("login_required", mode)
+            if flow.link_user_id != current.user.id:
+                return _oidc_error_redirect("login_required", mode)
+            try:
+                await run_in_threadpool(
+                    service.store.link_oidc_identity,
+                    current.user.id,
+                    identity.provider,
+                    identity.subject,
+                    email=identity.email,
+                    username=identity.username,
+                )
+            except IdentityAlreadyLinkedError:
+                return _oidc_error_redirect("oidc_already_linked", mode)
+            except IdentityLinkConflictError:
+                return _oidc_error_redirect("oidc_conflict", mode)
+            except UserNotFoundError:
+                return _oidc_error_redirect("login_required", mode)
+            return RedirectResponse("/?auth_notice=linked#/account", status_code=302)
+
+        return _oidc_error_redirect("oidc_failed", mode)
+
     @mcp.custom_route("/api/overview", methods=["GET"], include_in_schema=False)
+    @_protected()
     async def api_overview(request: Request) -> Response:
         try:
             service = get_service()
@@ -305,6 +783,7 @@ def register_web_routes(mcp, get_service: Callable[[], McpTubeService]) -> None:
             return _error(f"Could not load overview: {exc}", 500)
 
     @mcp.custom_route("/api/videos", methods=["GET"], include_in_schema=False)
+    @_protected()
     async def api_videos(request: Request) -> Response:
         try:
             service = get_service()
@@ -319,6 +798,7 @@ def register_web_routes(mcp, get_service: Callable[[], McpTubeService]) -> None:
             return _error(f"Could not load videos: {exc}", 500)
 
     @mcp.custom_route("/api/videos", methods=["POST"], include_in_schema=False)
+    @_protected(mutating=True)
     async def api_add_video(request: Request) -> Response:
         try:
             body = await request.json()
@@ -352,6 +832,7 @@ def register_web_routes(mcp, get_service: Callable[[], McpTubeService]) -> None:
         return JSONResponse({"video": summary}, status_code=201)
 
     @mcp.custom_route("/api/videos/{video_id}", methods=["GET"], include_in_schema=False)
+    @_protected()
     async def api_video_detail(request: Request) -> Response:
         video_id = request.path_params["video_id"]
         service = get_service()
@@ -372,6 +853,7 @@ def register_web_routes(mcp, get_service: Callable[[], McpTubeService]) -> None:
             return _error(f"Could not load video: {exc}", 500)
 
     @mcp.custom_route("/api/videos/{video_id}", methods=["DELETE"], include_in_schema=False)
+    @_protected(mutating=True)
     async def api_remove_video(request: Request) -> Response:
         video_id = request.path_params["video_id"]
         service = get_service()
@@ -385,6 +867,7 @@ def register_web_routes(mcp, get_service: Callable[[], McpTubeService]) -> None:
             return _error(f"Could not remove video: {exc}", 500)
 
     @mcp.custom_route("/api/videos/{video_id}/frame", methods=["GET"], include_in_schema=False)
+    @_protected()
     async def api_video_frame(request: Request) -> Response:
         video_id = request.path_params["video_id"]
         raw_timestamp = request.query_params.get("timestamp", "")
@@ -404,6 +887,7 @@ def register_web_routes(mcp, get_service: Callable[[], McpTubeService]) -> None:
         return FileResponse(path, media_type="image/jpeg")
 
     @mcp.custom_route("/api/wiki", methods=["GET"], include_in_schema=False)
+    @_protected()
     async def api_wiki(request: Request) -> Response:
         try:
             service = get_service()
@@ -414,6 +898,7 @@ def register_web_routes(mcp, get_service: Callable[[], McpTubeService]) -> None:
             return _error(f"Could not load wiki: {exc}", 500)
 
     @mcp.custom_route("/api/wiki/reindex", methods=["POST"], include_in_schema=False)
+    @_protected(mutating=True)
     async def api_wiki_reindex(request: Request) -> Response:
         service = get_service()
         try:
@@ -427,6 +912,7 @@ def register_web_routes(mcp, get_service: Callable[[], McpTubeService]) -> None:
             return _error(f"Reindex failed: {exc}", 500)
 
     @mcp.custom_route("/api/wiki/{slug}", methods=["GET"], include_in_schema=False)
+    @_protected()
     async def api_wiki_detail(request: Request) -> Response:
         slug = request.path_params["slug"]
         service = get_service()
@@ -446,6 +932,7 @@ def register_web_routes(mcp, get_service: Callable[[], McpTubeService]) -> None:
             return _error(f"Could not load wiki page: {exc}", 500)
 
     @mcp.custom_route("/api/search", methods=["GET"], include_in_schema=False)
+    @_protected()
     async def api_search(request: Request) -> Response:
         query = request.query_params.get("q", "").strip()
         mode = request.query_params.get("mode") or None
@@ -504,6 +991,7 @@ def register_web_routes(mcp, get_service: Callable[[], McpTubeService]) -> None:
         })
 
     @mcp.custom_route("/api/ask", methods=["POST"], include_in_schema=False)
+    @_protected(mutating=True)
     async def api_ask(request: Request) -> Response:
         try:
             body = await request.json()
@@ -548,6 +1036,7 @@ def register_web_routes(mcp, get_service: Callable[[], McpTubeService]) -> None:
         })
 
     @mcp.custom_route("/api/embeddings", methods=["GET"], include_in_schema=False)
+    @_protected()
     async def api_embeddings(request: Request) -> Response:
         service = get_service()
         try:
@@ -558,6 +1047,7 @@ def register_web_routes(mcp, get_service: Callable[[], McpTubeService]) -> None:
             return _error(f"Could not load embeddings: {exc}", 500)
 
     @mcp.custom_route("/api/embeddings/reindex", methods=["POST"], include_in_schema=False)
+    @_protected(mutating=True)
     async def api_embeddings_reindex(request: Request) -> Response:
         service = get_service()
         try:
@@ -571,6 +1061,7 @@ def register_web_routes(mcp, get_service: Callable[[], McpTubeService]) -> None:
             return _error(f"Reindex failed: {exc}", 500)
 
     @mcp.custom_route("/api/reports", methods=["GET"], include_in_schema=False)
+    @_protected()
     async def api_reports(request: Request) -> Response:
         service = get_service()
         try:
@@ -586,6 +1077,7 @@ def register_web_routes(mcp, get_service: Callable[[], McpTubeService]) -> None:
             return _error(f"Could not load reports: {exc}", 500)
 
     @mcp.custom_route("/api/reports", methods=["POST"], include_in_schema=False)
+    @_protected(mutating=True)
     async def api_create_report(request: Request) -> Response:
         try:
             body = await request.json()
@@ -691,6 +1183,7 @@ def register_web_routes(mcp, get_service: Callable[[], McpTubeService]) -> None:
         return JSONResponse(saved, status_code=201)
 
     @mcp.custom_route("/api/reports/{report_id}", methods=["GET"], include_in_schema=False)
+    @_protected()
     async def api_report_detail(request: Request) -> Response:
         report_id = request.path_params["report_id"]
         service = get_service()
@@ -700,6 +1193,7 @@ def register_web_routes(mcp, get_service: Callable[[], McpTubeService]) -> None:
         return JSONResponse(payload)
 
     @mcp.custom_route("/api/reports/{report_id}", methods=["DELETE"], include_in_schema=False)
+    @_protected(mutating=True)
     async def api_delete_report(request: Request) -> Response:
         report_id = request.path_params["report_id"]
         service = get_service()
@@ -713,6 +1207,7 @@ def register_web_routes(mcp, get_service: Callable[[], McpTubeService]) -> None:
         methods=["GET"],
         include_in_schema=False,
     )
+    @_protected()
     async def api_report_frame(request: Request) -> Response:
         report_id = request.path_params["report_id"]
         try:
@@ -743,6 +1238,7 @@ def register_web_routes(mcp, get_service: Callable[[], McpTubeService]) -> None:
         return FileResponse(path, media_type="image/jpeg")
 
     @mcp.custom_route("/api/discovery", methods=["GET"], include_in_schema=False)
+    @_protected()
     async def api_discovery(request: Request) -> Response:
         topic = request.query_params.get("topic", "").strip()
         if not topic:

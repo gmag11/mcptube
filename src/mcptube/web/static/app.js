@@ -10,6 +10,11 @@
     askMessages: [],
     lastAskStats: null,
     renderToken: 0,
+    authStatus: null,
+    authUser: null,
+    csrfToken: null,
+    accountError: null,
+    authNotice: null,
   };
 
   const $ = (selector, root = document) => root.querySelector(selector);
@@ -182,11 +187,15 @@
   // --- API ---
 
   async function api(path, options = {}) {
+    const method = String(options.method || "GET").toUpperCase();
     const headers = { Accept: "application/json", ...(options.headers || {}) };
     if (options.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
+    if (!["GET", "HEAD", "OPTIONS"].includes(method) && state.csrfToken && !headers["X-CSRF-Token"]) {
+      headers["X-CSRF-Token"] = state.csrfToken;
+    }
     let response;
     try {
-      response = await fetch(path, { ...options, headers });
+      response = await fetch(path, { credentials: "same-origin", ...options, headers });
     } catch (err) {
       throw new Error("Could not reach the mcptube server. Check that it is running.");
     }
@@ -201,9 +210,37 @@
       const message = data && typeof data === "object" && data.error
         ? data.error
         : `Request failed (${response.status})`;
-      throw new Error(message);
+      const error = new Error(message);
+      error.status = response.status;
+      error.code = data && typeof data === "object" ? data.code : null;
+      if (response.status === 401 && !options.skipAuthRedirect && state.authStatus && state.authStatus.enabled) {
+        handleUnauthenticated();
+      }
+      throw error;
     }
     return data;
+  }
+
+  function authErrorMessage(code) {
+    const messages = {
+      oidc_unlinked: "That OIDC identity is not linked to a local account. Sign in with your local username and password, then link it from Account.",
+      oidc_already_linked: "That OIDC identity is already linked to another local account.",
+      oidc_conflict: "This account already has a different OIDC identity linked. Unlink it first.",
+      oidc_invalid_state: "The OIDC login request expired or was invalid. Please try again.",
+      oidc_denied: "OIDC sign-in was cancelled or denied.",
+      oidc_failed: "OIDC sign-in could not be completed. Please try again.",
+      provider_unavailable: "The OIDC provider is currently unavailable. Local sign-in still works.",
+      login_required: "Please sign in locally before linking an OIDC identity.",
+      oidc_unavailable: "OIDC is not configured on this server.",
+    };
+    return messages[code] || "Authentication failed. Please try again.";
+  }
+
+  function initialsFor(label) {
+    const words = String(label || "MC").trim().split(/\s+/).filter(Boolean);
+    if (!words.length) return "MC";
+    if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+    return (words[0][0] + words[words.length - 1][0]).toUpperCase();
   }
 
   function invalidateCaches() {
@@ -357,16 +394,31 @@
       }
     }
 
-    const auth = data.auth || {};
-    const note = auth.enabled
-      ? "Authentication enabled"
-      : auth.oidc_configured
-        ? "OIDC scaffold configured · auth off"
-        : "No authentication";
+    updateAuthChrome(data.auth || state.authStatus || {});
+  }
+
+  function updateAuthChrome(auth) {
+    const user = state.authUser;
+    let note = "No authentication";
+    if (auth.enabled) {
+      note = user ? `Signed in as ${user.username}` : "Authentication enabled";
+    }
     const sidebarNote = $("#sidebar-auth-note");
     const menuNote = $("#menu-auth-note");
     if (sidebarNote) sidebarNote.textContent = note;
     if (menuNote) menuNote.textContent = note;
+    const displayName = user ? (user.label || user.username) : "Local workspace";
+    const initials = initialsFor(displayName);
+    ["#sidebar-user-name", "#menu-user-name"].forEach((selector) => {
+      const node = $(selector);
+      if (node) node.textContent = displayName;
+    });
+    ["#sidebar-avatar", "#mobile-avatar", "#menu-avatar"].forEach((selector) => {
+      const node = $(selector);
+      if (node) node.textContent = initials;
+    });
+    const accountAuth = $("#account-menu-auth");
+    if (accountAuth) accountAuth.hidden = !(auth.enabled && user);
   }
 
   function parseHash() {
@@ -402,6 +454,117 @@
     return first;
   }
 
+  function showLogin(message = "") {
+    const gate = $("#auth-gate");
+    const shell = $("#app-shell");
+    const bottom = $("#bottom-nav");
+    if (gate) gate.hidden = false;
+    if (shell) shell.hidden = true;
+    if (bottom) bottom.hidden = true;
+    const status = state.authStatus || {};
+    const oidcLink = $("#oidc-login-link");
+    const divider = $("#auth-divider");
+    const oidcAvailable = Boolean(status.enabled && status.oidc_enabled);
+    const localEnabled = Boolean(status.enabled && status.local_enabled);
+    if (oidcLink) {
+      oidcLink.hidden = !oidcAvailable;
+      if (oidcAvailable) oidcLink.textContent = `Continue with ${status.oidc_display_name || "OIDC"}`;
+    }
+    if (divider) divider.hidden = !oidcAvailable || !localEnabled;
+    const errorNode = $("#login-error");
+    if (errorNode) {
+      errorNode.textContent = message || "";
+      errorNode.hidden = !message;
+    }
+    const registrationAvailable = Boolean(status.enabled && status.registration_enabled);
+    const registerSwitch = $("#auth-register-switch");
+    if (registerSwitch) registerSwitch.hidden = !registrationAvailable;
+    setRegisterMode(false);
+    const footnote = $("#auth-footnote");
+    if (footnote) {
+      const parts = [];
+      if (!localEnabled) parts.push("Username/password sign-in is disabled by the administrator.");
+      else if (registrationAvailable) parts.push("New local accounts can be registered from this page.");
+      else parts.push("Local accounts are managed by the server administrator.");
+      if (oidcAvailable) parts.push("OIDC identities must be linked from Account after sign-in.");
+      if (!localEnabled && !oidcAvailable) {
+        parts.push("No sign-in method is available. An operator can re-enable local sign-in with the CLI.");
+      }
+      footnote.textContent = parts.join(" ");
+    }
+  }
+
+  function setRegisterMode(active) {
+    const registerForm = $("#register-form");
+    const loginForm = $("#login-form");
+    const toggle = $("#register-toggle");
+    const oidcLink = $("#oidc-login-link");
+    const divider = $("#auth-divider");
+    if (!registerForm) return;
+    const localEnabled = Boolean(state.authStatus && state.authStatus.local_enabled);
+    const oidcAvailable = Boolean(state.authStatus && state.authStatus.oidc_enabled);
+    registerForm.hidden = !active;
+    if (loginForm) loginForm.hidden = active || !localEnabled;
+    if (oidcLink) oidcLink.hidden = active || !oidcAvailable;
+    if (divider) divider.hidden = active || !oidcAvailable || !localEnabled;
+    if (toggle) toggle.textContent = active ? "Back to sign in" : "Create a local account";
+    const errorNode = active ? $("#login-error") : $("#register-error");
+    if (errorNode) errorNode.hidden = true;
+    if (active) setTimeout(() => $("#register-username")?.focus(), 0);
+    else if (loginForm && !loginForm.hidden) setTimeout(() => $("#login-username")?.focus(), 0);
+  }
+
+  function showApp() {
+    const gate = $("#auth-gate");
+    const shell = $("#app-shell");
+    const bottom = $("#bottom-nav");
+    if (gate) gate.hidden = true;
+    if (shell) shell.hidden = false;
+    if (bottom) bottom.hidden = false;
+  }
+
+  function handleUnauthenticated() {
+    state.authUser = null;
+    state.csrfToken = null;
+    state.overview = null;
+    state.overviewPromise = null;
+    state.wikiCache = null;
+    state.videosCache = null;
+    showLogin("Your session has expired. Please sign in again.");
+  }
+
+  async function logout() {
+    try {
+      await api("/api/auth/logout", { method: "POST", skipAuthRedirect: true });
+    } catch (error) {
+      if (error.status !== 401) toast(error.message, "error");
+    }
+    state.authUser = null;
+    state.csrfToken = null;
+    window.location.assign("/");
+  }
+
+  function openTokenDialog(token) {
+    const dialog = $("#token-dialog");
+    const input = $("#token-dialog-value");
+    if (!dialog || !input) return;
+    input.value = token;
+    if (typeof dialog.showModal === "function") dialog.showModal();
+    else dialog.setAttribute("open", "");
+    setTimeout(() => input.focus(), 0);
+  }
+
+  function consumeAuthQuery() {
+    const params = new URLSearchParams(window.location.search);
+    const error = params.get("auth_error");
+    const notice = params.get("auth_notice");
+    if (error || notice) {
+      const clean = window.location.pathname + window.location.hash;
+      window.history.replaceState(null, "", clean);
+    }
+    return { error, notice };
+  }
+
   function updateNavigation(route) {
     const active = activeSection(route);
     const labels = {
@@ -413,6 +576,7 @@
       embeddings: "Embeddings",
       reports: "Reports",
       discovery: "Discovery",
+      account: "Account",
     };
     $$(".nav-link").forEach((link) => {
       if (link.dataset.route === active) link.setAttribute("aria-current", "page");
@@ -430,6 +594,10 @@
   // --- Router ---
 
   async function render() {
+    if (state.authStatus && state.authStatus.enabled && !state.authUser) {
+      showLogin();
+      return;
+    }
     const route = parseHash();
     updateNavigation(route);
     const token = ++state.renderToken;
@@ -437,7 +605,8 @@
     window.scrollTo({ top: 0, behavior: "instant" });
     const first = route.segments[0] || "overview";
     try {
-      if (first === "overview") await renderOverview(token);
+      if (first === "account") await renderAccount(token);
+      else if (first === "overview") await renderOverview(token);
       else if (first === "search") await renderSearch(token, route);
       else if (first === "library") await renderLibrary(token);
       else if (first === "videos" && route.segments[1]) await renderVideoDetail(token, route.segments[1]);
@@ -2125,9 +2294,366 @@
     renderResults();
   }
 
+  // --- Account ---
+
+  async function renderAccount(token) {
+    const status = state.authStatus || {};
+    if (!status.enabled) {
+      main.innerHTML = `
+        ${pageHeader({
+          title: "Account",
+          subtitle: "Authentication is currently disabled on this MCPTube instance.",
+        })}
+        <section class="panel panel-pad empty-state">
+          <strong>Authentication disabled</strong>
+          <p>Enable MCPTUBE_AUTH_ENABLED and configure local users or OIDC to manage your account.</p>
+        </section>`;
+      return;
+    }
+    const [me, tokensData] = await Promise.all([
+      api("/api/auth/me"),
+      api("/api/auth/tokens"),
+    ]);
+    if (token !== state.renderToken) return;
+    state.authUser = me.user;
+    state.csrfToken = me.csrf_token;
+    state.authStatus = me.auth || state.authStatus;
+    const user = me.user;
+    const identity = user.oidc_identity || null;
+    const oidcEnabled = Boolean(state.authStatus && state.authStatus.oidc_enabled);
+    const localEnabled = Boolean(state.authStatus && state.authStatus.local_enabled);
+    const oidcName = state.authStatus?.oidc_display_name || "OIDC";
+    const accountError = state.accountError;
+    state.accountError = null;
+
+    const identityHtml = identity
+      ? `<div class="account-identity-row">
+          <div class="account-identity-meta">
+            <span class="account-identity-title">${esc(oidcName)} identity linked</span>
+            <span class="account-identity-detail">${esc(identity.email || identity.username || identity.subject)}</span>
+            <span class="account-identity-detail">Linked ${esc(fmtDate(identity.linked_at))}</span>
+          </div>
+          <button type="button" class="btn btn-secondary btn-small" data-action="unlink-oidc">Unlink</button>
+        </div>`
+      : oidcEnabled
+        ? `<div class="account-identity-row">
+            <div class="account-identity-meta">
+              <span class="account-identity-title">No ${esc(oidcName)} identity linked</span>
+              <span class="account-identity-detail">Link your OIDC identity to sign in with ${esc(oidcName)} and MCP OAuth.</span>
+            </div>
+            <a class="btn btn-primary btn-small" href="/auth/oidc/link">Link ${esc(oidcName)}</a>
+          </div>`
+        : `<div class="account-identity-row">
+            <div class="account-identity-meta">
+              <span class="account-identity-title">OIDC not configured</span>
+              <span class="account-identity-detail">Configure MCPTUBE_OIDC_* settings to enable single sign-on.</span>
+            </div>
+          </div>`;
+
+    const tokens = tokensData.items || [];
+    const tokenRows = tokens.length
+      ? `<ul class="token-list">${tokens.map((item) => {
+          const statusLabel = item.active ? "Active" : "Revoked";
+          const details = [
+            `Created ${fmtDate(item.created_at)}`,
+            item.last_used_at ? `Last used ${fmtRelative(item.last_used_at)}` : "Never used",
+            item.expires_at ? `Expires ${fmtDate(item.expires_at)}` : "No expiry",
+          ].join(" · ");
+          const revokeButton = item.active
+            ? `<button type="button" class="btn btn-secondary btn-small" data-action="revoke-token" data-token-id="${esc(item.id)}">Revoke</button>`
+            : "";
+          return `<li class="token-row">
+            <div class="token-meta">
+              <span class="token-name">${esc(item.name)} <span class="badge badge-auth ${item.active ? "" : "is-danger"}">${statusLabel}</span></span>
+              <span class="token-code">${esc(item.prefix)}…</span>
+              <span class="token-detail">${esc(details)}</span>
+            </div>
+            ${revokeButton}
+          </li>`;
+        }).join("")}</ul>`
+      : `<div class="empty-state"><strong>No personal access tokens</strong><p>Create a token to authenticate MCP clients or automation without a browser session.</p></div>`;
+
+    const adminHtml = user.is_admin
+      ? `<section class="panel panel-pad span-full" aria-labelledby="account-admin-title">
+          <div class="panel-header" style="margin-block-end:12px">
+            <div>
+              <h2 class="panel-title" id="account-admin-title">Administration</h2>
+              <p class="panel-subtitle">Instance-wide account settings</p>
+            </div>
+          </div>
+          <div class="admin-toggle-row" style="margin-block-end:10px">
+            <div class="admin-toggle-copy">
+              <label class="admin-toggle-title" for="local-login-toggle">Allow username and password sign-in</label>
+              <span class="admin-toggle-desc">Disables local password login and registration while keeping OIDC sign-in. Keep CLI access available to re-enable it if needed.</span>
+            </div>
+            <input id="local-login-toggle" type="checkbox" ${localEnabled ? "checked" : ""}>
+          </div>
+          <div class="admin-toggle-row">
+            <div class="admin-toggle-copy">
+              <label class="admin-toggle-title" for="registration-toggle">Allow new user registration</label>
+              <span class="admin-toggle-desc">When enabled (and local sign-in is allowed), anyone who can reach the login page can create a local account. Disable it after onboarding users or when using OIDC only.</span>
+            </div>
+            <input id="registration-toggle" type="checkbox" ${state.authStatus?.registration_enabled ? "checked" : ""}>
+          </div>
+        </section>`
+      : "";
+
+    const methods = (user.auth_methods || ["password"]).map((method) => (
+      `<span class="badge badge-auth ${method === "oidc" ? "is-oidc" : ""}">${method === "oidc" ? `${esc(oidcName)} OIDC` : "Password"}</span>`
+    )).join(" ");
+
+    main.innerHTML = `
+      ${pageHeader({
+        title: "Account",
+        subtitle: "Manage local credentials, linked OIDC identity and personal access tokens.",
+        actions: `<button type="button" class="btn btn-secondary" data-action="logout">Sign out</button>`,
+      })}
+      ${accountError ? `<p class="form-error" role="alert" style="margin-block-end:16px">${esc(accountError)}</p>` : ""}
+      <div class="account-grid">
+        <section class="panel panel-pad span-full account-profile" aria-labelledby="account-profile-title">
+          <div class="panel-header" style="margin-block-end:0">
+            <div>
+              <h2 class="panel-title" id="account-profile-title">Profile</h2>
+              <p class="panel-subtitle">Local account used across the dashboard, API and MCP.</p>
+            </div>
+            <span class="avatar" aria-hidden="true">${esc(initialsFor(user.label || user.username))}</span>
+          </div>
+          <div class="account-identity-row">
+            <div class="account-identity-meta">
+              <span class="account-identity-title">${esc(user.label || user.username)}</span>
+              <span class="account-identity-detail">@${esc(user.username)}${user.email ? ` · ${esc(user.email)}` : ""}</span>
+              <span class="account-identity-detail">Auth methods: ${methods}</span>
+            </div>
+          </div>
+        </section>
+        ${adminHtml}
+
+        <section class="panel panel-pad" aria-labelledby="account-oidc-title">
+          <div class="panel-header" style="margin-block-end:12px">
+            <div>
+              <h2 class="panel-title" id="account-oidc-title">Single sign-on</h2>
+              <p class="panel-subtitle">${esc(oidcName)} OIDC identity linking</p>
+            </div>
+          </div>
+          ${identityHtml}
+        </section>
+
+        <section class="panel panel-pad" aria-labelledby="account-password-title">
+          <div class="panel-header" style="margin-block-end:12px">
+            <div>
+              <h2 class="panel-title" id="account-password-title">Change password</h2>
+              <p class="panel-subtitle">Other sessions and tokens are revoked on change.</p>
+            </div>
+          </div>
+          ${localEnabled ? `<form id="password-form" class="account-form" novalidate>
+            <div class="field">
+              <label for="password-current">Current password</label>
+              <input id="password-current" name="current_password" type="password" autocomplete="current-password" required>
+            </div>
+            <div class="field">
+              <label for="password-new">New password</label>
+              <input id="password-new" name="new_password" type="password" autocomplete="new-password" minlength="8" required>
+              <p class="field-hint">At least 8 characters.</p>
+            </div>
+            <div class="field">
+              <label for="password-confirm">Confirm new password</label>
+              <input id="password-confirm" name="confirm_password" type="password" autocomplete="new-password" minlength="8" required>
+            </div>
+            <p class="form-error" id="password-error" role="alert" hidden></p>
+            <div class="account-form-actions">
+              <button type="submit" class="btn btn-primary" id="password-submit">Update password</button>
+            </div>
+          </form>` : `<div class="account-identity-row">
+            <div class="account-identity-meta">
+              <span class="account-identity-title">Local password sign-in is disabled</span>
+              <span class="account-identity-detail">An administrator disabled username/password sign-in. Your local credentials remain stored and can be used again when re-enabled.</span>
+            </div>
+          </div>`}
+        </section>
+
+        <section class="panel panel-pad span-full" aria-labelledby="account-tokens-title">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title" id="account-tokens-title">Personal access tokens</h2>
+              <p class="panel-subtitle">Bearer credentials for the MCP endpoint and API. Shown once at creation.</p>
+            </div>
+          </div>
+          <form id="token-form" class="account-form" novalidate style="margin-block-end:16px">
+            <div class="grid grid-2">
+              <div class="field">
+                <label for="token-name">Token name</label>
+                <input id="token-name" name="name" type="text" maxlength="100" placeholder="e.g. Claude Desktop" required>
+              </div>
+              <div class="field">
+                <label for="token-expiry">Expires in days (optional)</label>
+                <input id="token-expiry" name="expires_in_days" type="number" min="1" max="3650" placeholder="No expiry">
+              </div>
+            </div>
+            <p class="form-error" id="token-error" role="alert" hidden></p>
+            <div class="account-form-actions">
+              <button type="submit" class="btn btn-primary" id="token-submit">Create token</button>
+            </div>
+          </form>
+          ${tokenRows}
+        </section>
+      </div>`;
+
+    const passwordForm = $("#password-form");
+    passwordForm?.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const errorNode = $("#password-error");
+      errorNode.hidden = true;
+      const current = $("#password-current").value;
+      const next = $("#password-new").value;
+      const confirm = $("#password-confirm").value;
+      if (!current || !next) {
+        errorNode.textContent = "Enter your current and new password.";
+        errorNode.hidden = false;
+        return;
+      }
+      if (next !== confirm) {
+        errorNode.textContent = "New passwords do not match.";
+        errorNode.hidden = false;
+        return;
+      }
+      const button = $("#password-submit");
+      setBusy(button, true, "Updating…");
+      try {
+        await api("/api/auth/password", {
+          method: "POST",
+          body: JSON.stringify({ current_password: current, new_password: next }),
+        });
+        passwordForm.reset();
+        toast("Password updated.");
+      } catch (error) {
+        errorNode.textContent = error.message;
+        errorNode.hidden = false;
+      } finally {
+        setBusy(button, false);
+      }
+    });
+
+    const tokenForm = $("#token-form");
+    tokenForm?.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const errorNode = $("#token-error");
+      errorNode.hidden = true;
+      const name = $("#token-name").value.trim();
+      const expiresRaw = $("#token-expiry").value.trim();
+      if (!name) {
+        errorNode.textContent = "A token name is required.";
+        errorNode.hidden = false;
+        return;
+      }
+      const payload = { name };
+      if (expiresRaw) payload.expires_in_days = Number(expiresRaw);
+      const button = $("#token-submit");
+      setBusy(button, true, "Creating…");
+      try {
+        const result = await api("/api/auth/tokens", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        tokenForm.reset();
+        openTokenDialog(result.token);
+        toast("Personal access token created.");
+        render();
+      } catch (error) {
+        errorNode.textContent = error.message;
+        errorNode.hidden = false;
+      } finally {
+        setBusy(button, false);
+      }
+    });
+
+    $("#local-login-toggle")?.addEventListener("change", async (event) => {
+      const checkbox = event.currentTarget;
+      const enabled = checkbox.checked;
+      try {
+        const result = await api("/api/admin/local-login", {
+          method: "POST",
+          body: JSON.stringify({ enabled }),
+        });
+        state.authStatus = result.auth || { ...state.authStatus, local_enabled: enabled };
+        toast(enabled ? "Username/password sign-in enabled." : "Username/password sign-in disabled.");
+        render();
+      } catch (error) {
+        checkbox.checked = !enabled;
+        toast(error.message, "error");
+      }
+    });
+
+    $("#registration-toggle")?.addEventListener("change", async (event) => {
+      const checkbox = event.currentTarget;
+      const enabled = checkbox.checked;
+      try {
+        const result = await api("/api/admin/registration", {
+          method: "POST",
+          body: JSON.stringify({ enabled }),
+        });
+        state.authStatus = result.auth || { ...state.authStatus, registration_enabled: enabled };
+        toast(enabled ? "Registration enabled." : "Registration disabled.");
+      } catch (error) {
+        checkbox.checked = !enabled;
+        toast(error.message, "error");
+      }
+    });
+
+    updateAuthChrome(state.authStatus);
+  }
+
   // --- Global events ---
 
-  document.addEventListener("click", (event) => {
+  document.addEventListener("click", async (event) => {
+    const logoutButton = event.target.closest('[data-action="logout"]');
+    if (logoutButton) {
+      event.preventDefault();
+      const confirmed = await confirmAction({
+        title: "Sign out",
+        message: "End your current session on this browser?",
+        confirmLabel: "Sign out",
+        danger: false,
+      });
+      if (confirmed) await logout();
+      return;
+    }
+    const unlinkButton = event.target.closest('[data-action="unlink-oidc"]');
+    if (unlinkButton) {
+      event.preventDefault();
+      const confirmed = await confirmAction({
+        title: "Unlink OIDC identity",
+        message: "Local username and password sign-in will remain available. You can link the identity again later.",
+        confirmLabel: "Unlink",
+      });
+      if (!confirmed) return;
+      try {
+        await api("/api/auth/oidc/unlink", { method: "POST" });
+        toast("OIDC identity unlinked.");
+        render();
+      } catch (error) {
+        toast(error.message, "error");
+      }
+      return;
+    }
+    const revokeButton = event.target.closest('[data-action="revoke-token"]');
+    if (revokeButton) {
+      event.preventDefault();
+      const tokenId = revokeButton.dataset.tokenId;
+      const confirmed = await confirmAction({
+        title: "Revoke token",
+        message: "Clients using this token will stop working immediately.",
+        confirmLabel: "Revoke",
+      });
+      if (!confirmed) return;
+      try {
+        await api(`/api/auth/tokens/${encodeURIComponent(tokenId)}`, { method: "DELETE" });
+        toast("Token revoked.");
+        render();
+      } catch (error) {
+        toast(error.message, "error");
+      }
+      return;
+    }
     const openAdd = event.target.closest('[data-action="open-add-video"]');
     if (openAdd) {
       event.preventDefault();
@@ -2205,8 +2731,143 @@
     }
   });
 
+  $("#menu-logout")?.addEventListener("click", async () => {
+    const menu = $("#account-menu");
+    if (menu && typeof menu.hidePopover === "function" && menu.matches(":popover-open")) {
+      menu.hidePopover();
+    }
+    const confirmed = await confirmAction({
+      title: "Sign out",
+      message: "End your current session on this browser?",
+      confirmLabel: "Sign out",
+      danger: false,
+    });
+    if (confirmed) await logout();
+  });
+
+  $("#token-dialog-copy")?.addEventListener("click", async () => {
+    const input = $("#token-dialog-value");
+    if (!input) return;
+    try {
+      await navigator.clipboard.writeText(input.value);
+      toast("Token copied to clipboard.");
+    } catch (error) {
+      input.select();
+      document.execCommand("copy");
+      toast("Token copied to clipboard.");
+    }
+  });
+
+  $("#register-toggle")?.addEventListener("click", () => {
+    const form = $("#register-form");
+    if (!form) return;
+    setRegisterMode(form.hidden);
+  });
+
+  $("#register-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const errorNode = $("#register-error");
+    errorNode.hidden = true;
+    const username = $("#register-username").value.trim();
+    const displayName = $("#register-display-name").value.trim();
+    const password = $("#register-password").value;
+    const confirm = $("#register-confirm").value;
+    if (!username || !password) {
+      errorNode.textContent = "Enter a username and password.";
+      errorNode.hidden = false;
+      return;
+    }
+    if (password !== confirm) {
+      errorNode.textContent = "Passwords do not match.";
+      errorNode.hidden = false;
+      return;
+    }
+    const button = $("#register-submit");
+    setBusy(button, true, "Creating account…");
+    try {
+      const payload = { username, password };
+      if (displayName) payload.display_name = displayName;
+      const data = await api("/api/auth/register", {
+        method: "POST",
+        body: JSON.stringify(payload),
+        skipAuthRedirect: true,
+      });
+      state.authUser = data.user;
+      state.csrfToken = data.csrf_token;
+      state.authStatus = data.auth || state.authStatus;
+      window.location.assign("/");
+    } catch (error) {
+      errorNode.textContent = error.message;
+      errorNode.hidden = false;
+      setBusy(button, false);
+    }
+  });
+
+  $("#login-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const errorNode = $("#login-error");
+    errorNode.hidden = true;
+    const username = $("#login-username").value.trim();
+    const password = $("#login-password").value;
+    if (!username || !password) {
+      errorNode.textContent = "Enter your username and password.";
+      errorNode.hidden = false;
+      return;
+    }
+    const button = $("#login-submit");
+    setBusy(button, true, "Signing in…");
+    try {
+      const data = await api("/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({ username, password }),
+        skipAuthRedirect: true,
+      });
+      state.authUser = data.user;
+      state.csrfToken = data.csrf_token;
+      state.authStatus = data.auth || state.authStatus;
+      window.location.assign("/");
+    } catch (error) {
+      errorNode.textContent = error.message;
+      errorNode.hidden = false;
+      setBusy(button, false);
+      $("#login-password").focus();
+    }
+  });
+
   window.addEventListener("hashchange", render);
 
-  fetchOverview().catch(() => {});
-  render();
+  async function boot() {
+    const query = consumeAuthQuery();
+    try {
+      const status = await api("/api/auth/status");
+      state.authStatus = status;
+      if (status.enabled) {
+        try {
+          const me = await api("/api/auth/me", { skipAuthRedirect: true });
+          state.authUser = me.user;
+          state.csrfToken = me.csrf_token;
+        } catch (error) {
+          if (error.status === 401) {
+            showLogin(query.error ? authErrorMessage(query.error) : "");
+            return;
+          }
+          throw error;
+        }
+        if (query.error) state.accountError = authErrorMessage(query.error);
+        if (query.notice === "linked") state.authNotice = "OIDC identity linked.";
+      }
+      showApp();
+      updateAuthChrome(status);
+      if (state.authNotice) {
+        toast(state.authNotice);
+        state.authNotice = null;
+      }
+      fetchOverview().catch(() => {});
+      render();
+    } catch (error) {
+      showLogin(`Could not load authentication status: ${error.message || "Unknown error"}`);
+    }
+  }
+
+  boot();
 })();

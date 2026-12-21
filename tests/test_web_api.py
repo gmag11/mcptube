@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from starlette.testclient import TestClient
 
-from mcptube.auth import build_auth_provider, get_auth_status
+from mcptube.auth import get_auth_status, validate_auth_config
 from mcptube.config import Settings, settings
 from mcptube.discovery import DiscoveredVideo
 from mcptube.ingestion.youtube import YouTubeExtractor
@@ -107,7 +107,7 @@ class TestDashboardAndApi:
         body = health.json()
         assert body["status"] == "ok"
         assert body["auth"]["enabled"] is False
-        assert body["auth"]["implemented"] is False
+        assert body["auth"]["implemented"] is True
 
     def test_overview_uses_real_counts(self, client):
         response = client.get("/api/overview")
@@ -328,23 +328,22 @@ class TestReportStore:
         assert store.delete_report(saved["id"]) is False
 
 
-class TestAuthScaffold:
+class TestAuthConfig:
     def test_disabled_by_default(self):
-        status = get_auth_status(Settings())
-        assert status == {
-            "enabled": False,
-            "implemented": False,
-            "provider": "none",
-            "configured": False,
-            "oidc_configured": False,
-        }
-        assert build_auth_provider(Settings()) is None
+        config = Settings()
+        status = get_auth_status(config)
+        assert status["enabled"] is False
+        assert status["implemented"] is True
+        assert status["provider"] == "none"
+        assert status["oidc_configured"] is False
+        assert status["oidc_enabled"] is False
+        assert validate_auth_config(config) is None
 
     def test_oidc_status_reports_configuration_without_secrets(self):
         config = Settings(
             auth_enabled=True,
-            auth_provider="oidc",
-            oidc_issuer_url="https://id.example.test",
+            public_url="https://mcptube.example.test",
+            oidc_issuer_url="https://id.example.test/application/o/mcptube/",
             oidc_client_id="client-id",
             oidc_client_secret="top-secret",
         )
@@ -352,28 +351,25 @@ class TestAuthScaffold:
         assert status["enabled"] is True
         assert status["configured"] is True
         assert status["oidc_configured"] is True
+        assert status["oidc_enabled"] is True
+        assert status["provider"] == "local+oidc"
         assert "top-secret" not in str(status)
+        validate_auth_config(config)
 
-    def test_oidc_enabled_fails_closed_until_implemented(self):
+    def test_partial_oidc_configuration_fails_closed(self):
+        config = Settings(auth_enabled=True, oidc_issuer_url="https://id.example.test")
+        with pytest.raises(ValueError, match="MCPTUBE_OIDC_CLIENT_ID"):
+            validate_auth_config(config)
+
+    def test_oidc_requires_public_url(self):
         config = Settings(
             auth_enabled=True,
-            auth_provider="oidc",
             oidc_issuer_url="https://id.example.test",
             oidc_client_id="client-id",
             oidc_client_secret="secret",
         )
-        with pytest.raises(NotImplementedError, match="not implemented"):
-            build_auth_provider(config)
-
-    def test_oidc_enabled_requires_settings(self):
-        config = Settings(auth_enabled=True, auth_provider="oidc")
-        with pytest.raises(RuntimeError, match="MCPTUBE_OIDC_ISSUER_URL"):
-            build_auth_provider(config)
-
-    def test_unknown_provider_rejected(self):
-        config = Settings(auth_enabled=True, auth_provider="magic")
-        with pytest.raises(ValueError, match="Unsupported authentication provider"):
-            build_auth_provider(config)
+        with pytest.raises(RuntimeError, match="MCPTUBE_PUBLIC_URL"):
+            validate_auth_config(config)
 
 
 class TestEmbeddingStats:
