@@ -13,7 +13,7 @@ class SQLiteVideoRepository(VideoRepository):
 
     Implements VideoRepository interface using stdlib sqlite3.
     JSON columns for transcript, chapters, and tags keep the schema
-    simple while ChromaDB handles searchable vector storage separately.
+    simple; optional semantic vectors are stored separately in embeddings.db.
     """
 
     _CREATE_TABLE = """

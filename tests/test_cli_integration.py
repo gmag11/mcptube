@@ -9,7 +9,6 @@ from typer.testing import CliRunner
 from mcptube.cli import app
 from mcptube.models import Video
 from mcptube.storage.sqlite import SQLiteVideoRepository
-from mcptube.storage.vectorstore import ChromaVectorStore
 
 from mcptube.wiki.engine import WikiEngine
 from mcptube.wiki.storage import FileWikiRepository
@@ -24,7 +23,7 @@ runner = CliRunner()
 def mock_service(sample_video):
     """Patch _get_service to return a service with in-memory backends."""
     repo = SQLiteVideoRepository(":memory:")
-    #store = ChromaVectorStore(":memory:")
+
 
     from mcptube.ingestion.youtube import YouTubeExtractor
     extractor = YouTubeExtractor()

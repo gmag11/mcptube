@@ -135,7 +135,7 @@ Guidelines:
 - Cluster names should be descriptive and useful
 - No markdown, no explanation"""
 
-        raw = self._llm._complete(prompt, max_tokens=2048)
+        raw = self._llm._complete(prompt, max_tokens=4096)
 
         text = raw.strip()
         if text.startswith("```"):

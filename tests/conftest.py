@@ -5,9 +5,95 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from mcptube.config import settings
+from mcptube.embeddings import EmbeddingBackend, EmbeddingError, IndexMetadata
 from mcptube.models import Chapter, TranscriptSegment, Video
 from mcptube.storage.sqlite import SQLiteVideoRepository
-from mcptube.storage.vectorstore import ChromaVectorStore
+
+
+@pytest.fixture(autouse=True)
+def _disable_global_embeddings(monkeypatch):
+    """Keep tests independent from local .env embedding settings."""
+    monkeypatch.setattr(settings, "embedding_enabled", False)
+
+
+class FakeEmbeddingBackend(EmbeddingBackend):
+    """Deterministic in-memory embedding backend for tests."""
+
+    def __init__(
+        self,
+        *,
+        rules: dict[str, list[float]] | None = None,
+        dimensions: int = 4,
+        model: str = "fake-embedding-model",
+        revision: str = "rev1",
+        fail: bool = False,
+    ) -> None:
+        self.rules = rules or {}
+        self.dimensions = dimensions
+        self.model = model
+        self.revision = revision
+        self.fail = fail
+        self._metadata = IndexMetadata(
+            model=model,
+            revision=revision,
+            dimensions=dimensions,
+            format_version=1,
+        )
+        self.query_inputs: list[str] = []
+        self.document_inputs: list[tuple[str, str | None]] = []
+
+    @property
+    def metadata(self) -> IndexMetadata:
+        return self._metadata
+
+    def _normalize(self, vector: list[float]) -> list[float]:
+        values = list(vector[:self.dimensions])
+        values.extend([0.0] * (self.dimensions - len(values)))
+        norm = sum(value * value for value in values) ** 0.5
+        if norm == 0:
+            fallback = [0.0] * self.dimensions
+            fallback[-1] = 1.0
+            return fallback
+        return [value / norm for value in values]
+
+    def _vector_for(self, text: str) -> list[float]:
+        lowered = text.lower()
+        for keyword, vector in self.rules.items():
+            if keyword.lower() in lowered:
+                return self._normalize(vector)
+        return self._normalize([0.0] * (self.dimensions - 1) + [1.0])
+
+    def embed_query(self, text: str) -> list[float]:
+        if self.fail:
+            raise EmbeddingError("fake embedding failure")
+        self.query_inputs.append(text)
+        return self._vector_for(text)
+
+    def embed_documents(
+        self,
+        texts: list[str],
+        titles: list[str | None] | None = None,
+    ) -> list[list[float]]:
+        if self.fail:
+            raise EmbeddingError("fake embedding failure")
+        resolved_titles = list(titles) if titles is not None else [None] * len(texts)
+        vectors = []
+        for text, title in zip(texts, resolved_titles):
+            self.document_inputs.append((text, title))
+            combined = f"{title or ''} {text}"
+            vectors.append(self._vector_for(combined))
+        return vectors
+
+
+@pytest.fixture
+def fake_backend_factory():
+    return FakeEmbeddingBackend
+
+
+@pytest.fixture
+def fake_backend():
+    return FakeEmbeddingBackend()
 
 
 SAMPLE_WIKI_EXTRACTION = """{
@@ -58,14 +144,6 @@ def sample_video(sample_segments):
 def sqlite_repo(tmp_path):
     """SQLiteVideoRepository backed by in-memory database."""
     return SQLiteVideoRepository(":memory:")
-
-
-@pytest.fixture
-def chroma_store():
-    """ChromaVectorStore backed by in-memory ChromaDB."""
-    store = ChromaVectorStore(":memory:")
-    yield store
-    store._client.delete_collection(store._COLLECTION_NAME)
 
 
 @pytest.fixture

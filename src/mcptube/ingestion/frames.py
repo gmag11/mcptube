@@ -7,6 +7,7 @@ from pathlib import Path
 import yt_dlp
 
 from mcptube.config import settings
+from mcptube.ingestion.ytdlp import ytdlp_options
 
 logger = logging.getLogger(__name__)
 
@@ -53,12 +54,10 @@ class FrameExtractor:
     def _resolve_stream_url(self, video_id: str) -> str:
         """Resolve a direct stream URL from a YouTube video ID."""
         url = f"https://www.youtube.com/watch?v={video_id}"
-        ydl_opts = {
-            "quiet": True,
-            "no_warnings": True,
-            "format": "best[ext=mp4]/best",
-            "skip_download": True,
-        }
+        ydl_opts = ytdlp_options(
+            format="best[ext=mp4]/best",
+            skip_download=True,
+        )
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(url, download=False)

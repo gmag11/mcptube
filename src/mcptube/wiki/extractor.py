@@ -143,7 +143,7 @@ Guidelines:
             transcript=transcript_text,
         )
 
-        raw = self._llm._complete(prompt, max_tokens=8192)
+        raw = self._llm._complete(prompt, max_tokens=32768)
         data = self._parse_response(raw)
 
         return self._build_pages(video, data, frame_descriptions, text_only)

@@ -1,5 +1,7 @@
 """Concrete wiki storage — JSON files on disk + SQLite FTS5 index."""
 
+from __future__ import annotations
+
 import json
 import re
 import logging
@@ -7,6 +9,7 @@ import shutil
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from mcptube.config import settings
 from mcptube.wiki.models import (
@@ -18,6 +21,9 @@ from mcptube.wiki.models import (
     WikiPageType,
 )
 from mcptube.wiki.repository import WikiRepository
+
+if TYPE_CHECKING:
+    from mcptube.embeddings import EmbeddingIndexer
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +85,7 @@ class FileWikiRepository(WikiRepository):
         self,
         wiki_dir: Path | None = None,
         db_path: str | None = None,
+        embedding_indexer: EmbeddingIndexer | None = None,
     ) -> None:
         """Initialize wiki storage.
 
@@ -88,9 +95,20 @@ class FileWikiRepository(WikiRepository):
             db_path: Path to SQLite database for FTS5 index.
                      Defaults to settings.data_dir / "wiki.db".
                      Use ":memory:" for testing.
+            embedding_indexer: Optional embedding indexer. When omitted and
+                     embeddings are enabled in settings, one is built automatically.
         """
         self._wiki_dir = wiki_dir or (settings.data_dir / "wiki")
         self._db_path = db_path or str(settings.data_dir / "wiki.db")
+        self._embedding_indexer: EmbeddingIndexer | None = embedding_indexer
+        if self._embedding_indexer is None and settings.embedding_enabled:
+            try:
+                from mcptube.embeddings import build_embedding_indexer
+
+                self._embedding_indexer = build_embedding_indexer(settings)
+            except Exception as exc:
+                logger.warning("Embedding index unavailable, using keyword search: %s", exc)
+                self._embedding_indexer = None
 
         # Create directory structure
         for page_type in WikiPageType:
@@ -106,6 +124,11 @@ class FileWikiRepository(WikiRepository):
         self._conn.commit()
 
     # --- CRUD ---
+
+    @property
+    def embedding_indexer(self) -> EmbeddingIndexer | None:
+        """Optional embedding indexer configured for this repository."""
+        return self._embedding_indexer
 
     def save_page(self, page: WikiPageBase) -> None:
         """Persist a wiki page. Saves version history before overwriting."""
@@ -125,6 +148,7 @@ class FileWikiRepository(WikiRepository):
 
         # Update FTS5 index
         self._index_page(page)
+        self._index_embeddings(page)
 
         logger.info("Wiki page saved: %s (%s)", page.slug, page.page_type.value)
 
@@ -161,6 +185,7 @@ class FileWikiRepository(WikiRepository):
         self._conn.execute("DELETE FROM wiki_fts WHERE slug = ?", (slug,))
         self._conn.execute("DELETE FROM wiki_meta WHERE slug = ?", (slug,))
         self._conn.commit()
+        self._delete_embeddings(slug)
 
         # Remove history
         history_dir = self._wiki_dir / "_history" / slug
@@ -210,9 +235,53 @@ class FileWikiRepository(WikiRepository):
 
     # --- Search ---
 
-    def search(self, query: str, limit: int = 10) -> list[WikiPageBase]:
+    def search(
+        self,
+        query: str,
+        limit: int = 10,
+        mode: str | None = None,
+        page_type: WikiPageType | None = None,
+        tag: str | None = None,
+    ) -> list[WikiPageBase]:
+        """Search wiki pages via keyword, semantic, or hybrid retrieval."""
+        resolved_mode = self._resolve_search_mode(mode)
+        if resolved_mode == "keyword":
+            return self._keyword_search(query, limit, page_type=page_type, tag=tag)
+        if resolved_mode == "semantic":
+            return self._semantic_search(query, limit, page_type=page_type, tag=tag)
+        return self._hybrid_search(query, limit, page_type=page_type, tag=tag)
+
+    def _resolve_search_mode(self, mode: str | None) -> str:
+        if mode is None:
+            if self._embedding_indexer and not self._embedding_indexer.is_index_stale():
+                return "hybrid"
+            return "keyword"
+        normalized = mode.lower().strip()
+        if normalized not in {"keyword", "semantic", "hybrid"}:
+            raise ValueError(f"Unknown search mode: {mode}. Use keyword, semantic, or hybrid.")
+        return normalized
+
+    def _matches_filters(
+        self,
+        page: WikiPageBase,
+        page_type: WikiPageType | None,
+        tag: str | None,
+    ) -> bool:
+        if page_type is not None and page.page_type != page_type:
+            return False
+        if tag is not None and tag not in page.tags:
+            return False
+        return True
+
+    def _keyword_search(
+        self,
+        query: str,
+        limit: int,
+        *,
+        page_type: WikiPageType | None = None,
+        tag: str | None = None,
+    ) -> list[WikiPageBase]:
         """Full-text search via FTS5."""
-        # FTS5 query — match against title, tags, and content
         sql = """
             SELECT slug, page_type, rank
             FROM wiki_fts
@@ -220,10 +289,12 @@ class FileWikiRepository(WikiRepository):
             ORDER BY rank
             LIMIT ?
         """
-        query = re.sub(r'[^\w\s]', ' ', query).strip()
+        clean_query = re.sub(r'[^\w\s]', ' ', query).strip()
+        has_filters = page_type is not None or tag is not None
+        fetch_limit = max(limit * 10, 100) if has_filters else limit
 
         try:
-            rows = self._conn.execute(sql, (query, limit)).fetchall()
+            rows = self._conn.execute(sql, (clean_query, fetch_limit)).fetchall()
         except sqlite3.OperationalError as e:
             logger.warning("FTS5 search failed: %s", e)
             return []
@@ -232,11 +303,102 @@ class FileWikiRepository(WikiRepository):
         for row in rows:
             pt = WikiPageType(row["page_type"])
             path = self._page_path(row["slug"], pt)
-            if path.exists():
-                page = self._load_page(path, pt)
-                if page:
-                    pages.append(page)
+            if not path.exists():
+                continue
+            page = self._load_page(path, pt)
+            if page and self._matches_filters(page, page_type, tag):
+                pages.append(page)
+                if len(pages) >= limit:
+                    break
         return pages
+
+    def _semantic_search(
+        self,
+        query: str,
+        limit: int,
+        *,
+        page_type: WikiPageType | None = None,
+        tag: str | None = None,
+    ) -> list[WikiPageBase]:
+        from mcptube.embeddings import EmbeddingError
+
+        if not self._embedding_indexer:
+            raise EmbeddingError(
+                "Semantic search requires embeddings. Set MCPTUBE_EMBEDDING_ENABLED=true "
+                "and install the embeddings extra."
+            )
+        hits = self._embedding_indexer.semantic_search(
+            query,
+            limit=limit,
+            page_type=page_type.value if page_type else None,
+            tag=tag,
+        )
+        pages = []
+        for hit in hits:
+            page = self.get_page(hit.slug)
+            if page and self._matches_filters(page, page_type, tag):
+                pages.append(page)
+        return pages
+
+    def _hybrid_search(
+        self,
+        query: str,
+        limit: int,
+        *,
+        page_type: WikiPageType | None = None,
+        tag: str | None = None,
+    ) -> list[WikiPageBase]:
+        from mcptube.embeddings import (
+            EmbeddingError,
+            HYBRID_CANDIDATE_POOL,
+            reciprocal_rank_fusion,
+        )
+
+        candidate_limit = max(limit * HYBRID_CANDIDATE_POOL, limit)
+        keyword_pages = self._keyword_search(
+            query,
+            candidate_limit,
+            page_type=page_type,
+            tag=tag,
+        )
+        try:
+            semantic_pages = self._semantic_search(
+                query,
+                candidate_limit,
+                page_type=page_type,
+                tag=tag,
+            )
+        except EmbeddingError as exc:
+            logger.warning("Hybrid search falling back to keyword search: %s", exc)
+            return self._keyword_search(query, limit, page_type=page_type, tag=tag)
+        return reciprocal_rank_fusion(keyword_pages, semantic_pages, limit=limit)
+
+    def reindex_embeddings(self) -> dict[str, int]:
+        """Rebuild the embedding index for all current wiki pages."""
+        from mcptube.embeddings import EmbeddingError
+
+        if not self._embedding_indexer:
+            raise EmbeddingError(
+                "Embeddings are not enabled. Set MCPTUBE_EMBEDDING_ENABLED=true "
+                "and install the embeddings extra."
+            )
+        return self._embedding_indexer.reindex(self.list_pages())
+
+    def _index_embeddings(self, page: WikiPageBase) -> None:
+        if not self._embedding_indexer:
+            return
+        try:
+            self._embedding_indexer.index_page(page)
+        except Exception as exc:
+            logger.warning("Embedding indexing failed for %s: %s", page.slug, exc)
+
+    def _delete_embeddings(self, slug: str) -> None:
+        if not self._embedding_indexer:
+            return
+        try:
+            self._embedding_indexer.delete_page(slug)
+        except Exception as exc:
+            logger.warning("Embedding deletion failed for %s: %s", slug, exc)
 
     # --- Typed convenience getters ---
 

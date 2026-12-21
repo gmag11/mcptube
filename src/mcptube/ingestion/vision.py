@@ -3,10 +3,16 @@
 import base64
 import logging
 from pathlib import Path
+from typing import ClassVar
 
 import litellm
 
-from mcptube.llm import LLMClient, LLMError
+from mcptube.config import settings
+from mcptube.llm import (
+    LLMClient,
+    LLMError,
+    provider_completion_kwargs,
+)
 from mcptube.wiki.models import FrameDescription
 
 logger = logging.getLogger(__name__)
@@ -19,7 +25,8 @@ class VisionDescriber:
     via a vision-capable model (GPT-4o, Claude, Gemini).
     """
 
-    _VISION_MODELS = {
+    _VISION_MODELS: ClassVar[dict[str, str]] = {
+        "COMMANDCODE_API_KEY": "deepseek/deepseek-v4.1-flash",
         "ANTHROPIC_API_KEY": "anthropic/claude-sonnet-4-20250514",
         "OPENAI_API_KEY": "gpt-4o",
         "GOOGLE_API_KEY": "gemini/gemini-2.0-flash",
@@ -47,6 +54,8 @@ Return ONLY the JSON array. No markdown, no explanation."""
     def __init__(self, llm: LLMClient) -> None:
         self._llm = llm
         self._model = self._detect_vision_model()
+        session_id = getattr(llm, "_session_id", None)
+        self._session_id = session_id if isinstance(session_id, str) else None
 
     def describe_frames(self, frames: list[dict]) -> list[FrameDescription]:
         """Describe a list of scene-change frames using vision model.
@@ -114,7 +123,8 @@ Return ONLY the JSON array. No markdown, no explanation."""
                     ],
                 }],
                 temperature=0.2,
-                max_tokens=256,
+                max_tokens=1024,
+                **provider_completion_kwargs(model=self._model, session_id=self._session_id),
             )
             return response.choices[0].message.content.strip()
         except Exception as e:
@@ -140,7 +150,8 @@ Return ONLY the JSON array. No markdown, no explanation."""
                 model=self._model,
                 messages=[{"role": "user", "content": content}],
                 temperature=0.2,
-                max_tokens=2048,
+                max_tokens=4096,
+                **provider_completion_kwargs(model=self._model, session_id=self._session_id),
             )
             raw = response.choices[0].message.content.strip()
 
@@ -170,6 +181,8 @@ Return ONLY the JSON array. No markdown, no explanation."""
 
         for key, model in self._VISION_MODELS.items():
             if os.environ.get(key):
+                if key == "COMMANDCODE_API_KEY":
+                    model = settings.commandcode_model
                 logger.info("Vision model: %s → %s", key, model)
                 return model
         return "gpt-4o"

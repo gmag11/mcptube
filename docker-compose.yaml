@@ -3,6 +3,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        INSTALL_EMBEDDINGS: ${INSTALL_EMBEDDINGS:-false}
     container_name: mcptube
     ports:
       # Bound to localhost because the MCP server has no authentication.
@@ -12,6 +14,8 @@ services:
         required: false
     volumes:
       - mcptube-data:/home/mcptube/.mcptube
+      # Optional YouTube cookies (Netscape format); create cookies.txt first:
+      # - ./cookies.txt:/home/mcptube/.mcptube/cookies.txt:ro
     restart: unless-stopped
 
 volumes:

@@ -74,7 +74,7 @@ class ReportBuilder:
         metadata = self._format_metadata(video)
         prompt = self._build_single_prompt(metadata, transcript_text, query)
 
-        raw = self._llm._complete(prompt, max_tokens=16000)
+        raw = self._llm._complete(prompt, max_tokens=32768)
         report = self._parse_report(raw, video.video_id)
         self._extract_frames(report)
 
@@ -107,7 +107,7 @@ class ReportBuilder:
         combined = "\n\n".join(video_blocks)
         prompt = self._build_multi_prompt(combined, query, wiki_frames=wiki_frames)
 
-        raw = self._llm._complete(prompt, max_tokens=16000)
+        raw = self._llm._complete(prompt, max_tokens=32768)
 
         # For multi-video, pass None — video_id comes from LLM response per frame
         report = self._parse_report(raw, default_video_id=None)

@@ -210,12 +210,9 @@ Version history is maintained for all non-immutable pages — every synthesis re
 - Trivially exportable to markdown/HTML
 - Schema evolution without migrations
 
-**SQLite FTS5** maintains a parallel search index over page titles, tags, and content. Chosen over a vector store because:
-- Zero embedding cost at query time
-- Deterministic, auditable results
-- Sub-millisecond latency at thousands of pages
+**SQLite FTS5** maintains a parallel search index over page titles, tags, and content as the zero-config, deterministic baseline. An optional local embedding layer (EmbeddingGemma 2 text encoder) stores vectors in SQLite (`embeddings.db`) and adds semantic recall for paraphrases and multilingual queries, fused with FTS5 via Reciprocal Rank Fusion.
 
-**Why not ChromaDB/Pinecone?** At wiki scale, BM25-style keyword search over *compiled knowledge pages* outperforms semantic similarity over *raw chunks* — the wiki pages are already semantically rich by construction.
+**Why not ChromaDB/Pinecone?** MCPTube is single-user and wiki pages are already compiled knowledge rather than raw chunks; a separate vector database server adds operational and dependency overhead without a benefit at this scale. SQLite storage keeps backups, volumes, and reset behavior simple, and keyword search still works if embeddings are disabled or unavailable.
 
 ---
 
@@ -223,7 +220,7 @@ Version history is maintained for all non-immutable pages — every synthesis re
 
 The `ask` command uses a deliberate two-stage pattern:
 
-1. **FTS5 keyword search** — narrows the full wiki to a small candidate set (milliseconds, zero LLM cost)
+1. **Candidate retrieval** — FTS5 keyword search (milliseconds, zero LLM cost), optionally fused with local semantic candidates from the embedding index (RRF)
 2. **LLM agent** — receives candidates + the wiki table of contents, reasons about relevance, synthesizes a grounded answer with source citations
 
 **Why this matters over RAG:** Standard RAG retrieves chunks and generates. The agent here retrieves *compiled knowledge pages* and *reasons*. The wiki TOC gives the agent structural awareness of what knowledge exists — enabling it to correctly say "I don't have information about X" rather than hallucinating from weak chunk matches.
@@ -242,7 +239,8 @@ Exposes all subsystems as tools consumable by any MCP-compatible client. Report 
 |----------|----------------------|--------|
 | Scene-change frame extraction | Fixed-interval sampling | Higher signal/token ratio |
 | Wiki knowledge model | Vector store chunks | Knowledge compounds; no re-discovery per query |
-| FTS5 retrieval | Embedding similarity | Compiled wiki pages are already semantic |
+| FTS5 retrieval | Embedding similarity | Deterministic zero-cost baseline; optional local embeddings add semantic recall |
+| SQLite embedding storage | ChromaDB/vector DB | Single-user scale does not need a separate vector database |
 | File-based wiki storage | SQLite/document DB | Human-readable, git-diffable, zero migrations |
 | Append-only entity updates | Full rewrite | Source attribution preserved; full auditability |
 | Passthrough MCP reports | Server-side LLM | Avoids double-billing; client model reasons |
@@ -277,6 +275,7 @@ Exposes all subsystems as tools consumable by any MCP-compatible client. Report 
 
 - **Python 3.12 or 3.13**
 - **ffmpeg** — required for frame extraction ([install guide](https://ffmpeg.org/download.html))
+- **Node.js, Deno, or Bun** — required by yt-dlp's JavaScript challenge solver for some YouTube videos (`yt-dlp-ejs` is installed as a Python dependency)
 
 ### Recommended: pipx
 
@@ -300,7 +299,7 @@ mcptube --help
 
 ### Docker (server mode)
 
-The repository includes a `Dockerfile`, `docker-compose.yaml`, and a `setup-mcptube.sh` helper. The image builds this fork from source using `uv` and bundles Python 3.12, ffmpeg, and yt-dlp.
+The repository includes a `Dockerfile`, `docker-compose.yaml`, and a `setup-mcptube.sh` helper. The image builds this fork from source using `uv` and bundles Python 3.12, ffmpeg, Deno (for yt-dlp JS challenges), `yt-dlp`, and `yt-dlp-ejs`.
 
 ```bash
 cp .env.example .env    # optional: add your BYOK LLM API keys
@@ -403,8 +402,10 @@ mcptube wiki toc
 
 | Command | Description | Example |
 |---------|-------------|---------|
-| `mcptube search "<query>"` | Full-text search, returns page list | `mcptube search "transformers"` |
+| `mcptube search "<query>"` | Search wiki (hybrid by default when embeddings enabled) | `mcptube search "transformers"` |
+| `mcptube search "<query>" --mode keyword` | Force keyword-only search | `mcptube search "transformers" --mode keyword` |
 | `mcptube ask "<question>"` | Agentic Q&A over wiki (BYOK) | `mcptube ask "What is self-attention?"` |
+| `mcptube reindex-embeddings` | Rebuild optional embedding index | `mcptube reindex-embeddings` |
 
 ---
 
@@ -463,12 +464,13 @@ When you ingest a video, mcptube-vision builds four types of wiki pages:
 
 ## 🔍 How Search Works (Hybrid Retrieval)
 
-mcptube-vision uses a two-step hybrid approach:
+mcptube combines keyword retrieval with optional local semantic search:
 
 1. **SQLite FTS5** — keyword search narrows thousands of wiki pages to a handful of candidates (milliseconds, zero LLM cost)
-2. **LLM Agent** — reads candidates + wiki table of contents, reasons about relevance, synthesizes an answer
+2. **Local embeddings (optional)** — EmbeddingGemma 2 text embeddings stored in SQLite add semantic recall for paraphrases, synonyms, Spanish, and other languages. When enabled and current, results are fused with FTS5 ranks using Reciprocal Rank Fusion (RRF).
+3. **LLM Agent** — reads candidates + wiki table of contents, reasons about relevance, synthesizes an answer
 
-This gives you the speed of keyword search with the intelligence of an LLM agent.
+Search modes are configurable with `--mode keyword|semantic|hybrid` on CLI search commands and the optional `mode` argument on `wiki_search`. Keyword search remains the default and fallback whenever embeddings are disabled, unavailable, or stale. A cross-encoder reranker is intentionally not included in the baseline (the existing LLM agent already reasons over candidates); image/video/audio embeddings are a possible future opt-in extension.
 
 ---
 
@@ -694,6 +696,60 @@ All settings can be overridden via environment variables prefixed with `MCPTUBE_
 | Server host | `127.0.0.1` | `MCPTUBE_HOST` |
 | Server port | `9093` | `MCPTUBE_PORT` |
 | Default LLM model | `gpt-4o` | `MCPTUBE_DEFAULT_MODEL` |
+| LLM API base URL | provider default | `MCPTUBE_LLM_API_BASE` |
+| Command Code model | `deepseek/deepseek-v4.1-flash` | `MCPTUBE_COMMANDCODE_MODEL` |
+| LLM session ID | generated UUID | `MCPTUBE_LLM_SESSION_ID` |
+| Embeddings enabled | `false` | `MCPTUBE_EMBEDDING_ENABLED` |
+| Embedding model | `google/embeddinggemma-2` | `MCPTUBE_EMBEDDING_MODEL` |
+| Model revision | `main` | `MCPTUBE_EMBEDDING_REVISION` |
+| Embedding dimensions | `256` | `MCPTUBE_EMBEDDING_DIMENSIONS` (128/256/512/768) |
+| Embedding backend | `onnx` | `MCPTUBE_EMBEDDING_BACKEND` |
+| Model cache dir | `<data_dir>/models` | `MCPTUBE_EMBEDDING_CACHE_DIR` |
+
+### Optional Local Embeddings (Semantic + Hybrid Search)
+
+Embeddings are disabled by default and require the optional extra:
+
+```bash
+pip install "mcptube[embeddings]"   # or: pip install -e ".[embeddings]"
+export MCPTUBE_EMBEDDING_ENABLED=true
+mcptube reindex-embeddings          # build the index for existing wiki pages
+```
+
+- **Model**: EmbeddingGemma 2 text encoder (270M parameters, 100+ languages, Apache 2.0) running locally through ONNX Runtime on CPU. Weights download lazily on first use and are cached in `MCPTUBE_EMBEDDING_CACHE_DIR` (inside the persistent data dir), never bundled in the package or Docker image.
+- **Storage**: chunks and float32 vectors live in `embeddings.db` (SQLite) with page/video/timestamp metadata and model identity/dimensions. No vector database server is needed for this single-user workload.
+- **Modes**: search defaults to `hybrid` when embeddings are enabled and the index matches the active model, otherwise `keyword`. Use `mcptube search "<query>" --mode keyword|semantic|hybrid` or `mcptube wiki search ...`; MCP `wiki_search` accepts the same optional `mode`, plus `page_type`/`tag` filters. Explicit `semantic` fails with an actionable message if embeddings are disabled or the index is stale; `hybrid` falls back to keyword.
+- **Updates**: new or updated wiki pages are indexed automatically; deleting a page removes its chunks. After changing the model, revision, or dimensions, run `mcptube reindex-embeddings` (the reindex is transactional and keeps the previous index if embedding fails).
+- **Precision**: the adapter enforces FP32-compatible output and rejects non-finite vectors; do not use FP16 model files with EmbeddingGemma 2.
+
+Docker users can install the optional extra at image build time (model weights still download at runtime into the persisted data volume):
+
+```bash
+INSTALL_EMBEDDINGS=true docker compose build --pull --no-cache
+docker compose up -d
+```
+
+Set `MCPTUBE_EMBEDDING_ENABLED=true` in `.env` to activate it inside the container.
+
+### YouTube Cookies (Optional)
+
+Some YouTube videos require cookies (sign-in/bot checks, age restrictions, private or members-only content). Create a Netscape-format `cookies.txt` in the project root and fill it from your browser session.
+
+- **Local runs**: `./cookies.txt` (or `<data_dir>/cookies.txt`) is used automatically when non-empty; override with `MCPTUBE_YTDLP_COOKIES=/path/to/cookies.txt`.
+- **Docker**: mount the file at `/home/mcptube/.mcptube/cookies.txt` inside the persistent data dir (the image defaults `MCPTUBE_YTDLP_COOKIES=/home/mcptube/.mcptube/cookies.txt`). Read-only mounts are supported:
+
+```bash
+# docker compose: uncomment this volume in docker-compose.yaml
+# - ./cookies.txt:/home/mcptube/.mcptube/cookies.txt:ro
+
+docker run --rm \
+  -p 127.0.0.1:9093:9093 \
+  -v mcptube-data:/home/mcptube/.mcptube \
+  -v "$(pwd)/cookies.txt:/home/mcptube/.mcptube/cookies.txt:ro" \
+  mcptube-mcptube
+```
+
+An empty or missing cookies file is ignored, so it never breaks yt-dlp.
 
 ### BYOK API Keys
 
@@ -705,7 +761,23 @@ export OPENAI_API_KEY="sk-..."
 export GOOGLE_API_KEY="AI..."
 ```
 
-Auto-detection priority: Anthropic → OpenAI → Google.
+Auto-detection priority: Command Code → Anthropic → OpenAI → Google.
+
+### Command Code Provider API (GOAT / Pro / Max)
+
+MCPTube can use the [Command Code Provider API](https://commandcode.ai/docs/provider), which exposes OpenAI-compatible endpoints and requires a GOAT, Pro, or Max plan. Put the key in `.env` at the project root (MCPTube loads `.env` automatically for local CLI/server runs; Docker Compose injects it via `env_file`):
+
+```bash
+COMMANDCODE_API_KEY=your_command_code_api_key
+```
+
+Defaults when `COMMANDCODE_API_KEY` is set:
+
+- **Base URL**: `https://api.commandcode.ai/provider/v1` (override with `MCPTUBE_LLM_API_BASE`)
+- **Model**: `deepseek/deepseek-v4.1-flash` (override with `MCPTUBE_COMMANDCODE_MODEL`)
+- **Session header**: MCPTube sends `CommandCode-Session-Id` automatically for session affinity (override with `MCPTUBE_LLM_SESSION_ID`)
+
+Every LLM call (chat, classification, wiki extraction, vision frame descriptions) is routed through the same resolved provider configuration.
 
 ---
 
@@ -715,6 +787,8 @@ Auto-detection priority: Anthropic → OpenAI → Google.
 ~/.mcptube/
 ├── mcptube.db          # Video metadata (SQLite)
 ├── wiki.db             # FTS5 search index (SQLite)
+├── embeddings.db       # Optional local embedding index (SQLite)
+├── models/             # Optional cached embedding model weights
 ├── wiki/
 │   ├── video/          # Video pages (JSON)
 │   ├── entity/         # Entity pages (JSON)
@@ -739,6 +813,8 @@ source venv/bin/activate
 pip install -e ".[dev]"
 pytest
 ```
+
+For embedding tests and development, install the optional extra: `pip install -e ".[dev,embeddings]"`. Unit tests use a deterministic in-memory backend and do not download model weights.
 
 ---
 

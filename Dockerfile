@@ -1,4 +1,5 @@
 FROM ghcr.io/astral-sh/uv:latest AS uv
+FROM denoland/deno:bin-2.5.6 AS deno
 
 FROM python:3.12-slim
 
@@ -15,20 +16,25 @@ RUN apt-get update -qq && \
     install -d -o mcptube -g mcptube /home/mcptube/.mcptube
 
 COPY --from=uv /uv /uvx /bin/
+COPY --from=deno /deno /usr/local/bin/deno
 
 WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY src ./src
 ARG YT_DLP_VERSION=""
+ARG INSTALL_EMBEDDINGS=false
 LABEL io.mcptube.yt-dlp.version="${YT_DLP_VERSION}"
-RUN if [ -n "$YT_DLP_VERSION" ]; then \
-        uv pip install --system --no-cache "yt-dlp==${YT_DLP_VERSION}" .; \
+RUN EXTRAS="."; \
+    if [ "$INSTALL_EMBEDDINGS" = "true" ]; then EXTRAS=".[embeddings]"; fi; \
+    if [ -n "$YT_DLP_VERSION" ]; then \
+        uv pip install --system --no-cache "yt-dlp==${YT_DLP_VERSION}" "$EXTRAS"; \
     else \
-        uv pip install --system --no-cache .; \
+        uv pip install --system --no-cache "$EXTRAS"; \
     fi
 
 ENV HOME=/home/mcptube \
-    MCPTUBE_DATA_DIR=/home/mcptube/.mcptube
+    MCPTUBE_DATA_DIR=/home/mcptube/.mcptube \
+    MCPTUBE_YTDLP_COOKIES=/home/mcptube/.mcptube/cookies.txt
 
 USER mcptube
 

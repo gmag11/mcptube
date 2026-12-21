@@ -4,6 +4,7 @@ import typer
 from pathlib import Path
 
 from mcptube.config import settings
+from mcptube.embeddings import EmbeddingError
 from mcptube.ingestion.frames import FrameExtractionError
 from mcptube.ingestion.youtube import ExtractionError
 from mcptube.llm import LLMClient
@@ -136,10 +137,28 @@ def remove(query: str = typer.Argument(..., help="Video ID, index number, or sea
 def search(
     query: str = typer.Argument(..., help="Natural language search query."),
     limit: int = typer.Option(10, "--limit", "-n", help="Maximum results."),
+    mode: str | None = typer.Option(
+        None, "--mode", help="Search mode: keyword, semantic, or hybrid."
+    ),
+    page_type: str | None = typer.Option(
+        None, "--type", "-t", help="Filter by type: video, entity, topic, concept."
+    ),
+    tag: str | None = typer.Option(None, "--tag", help="Filter by tag."),
 ) -> None:
     """Search the wiki knowledge base."""
     svc = _get_service()
-    results = svc.wiki_search(query, limit=limit)
+    try:
+        pt = WikiPageType(page_type) if page_type else None
+        results = svc.wiki_search(
+            query,
+            limit=limit,
+            mode=mode,
+            page_type=pt,
+            tag=tag,
+        )
+    except (ValueError, EmbeddingError) as e:
+        typer.echo(f"❌ {e}", err=True)
+        raise typer.Exit(code=1)
     if not results:
         typer.echo("No results found.")
         return
@@ -392,16 +411,48 @@ def wiki_show(
 def wiki_search(
     query: str = typer.Argument(..., help="Search query."),
     limit: int = typer.Option(10, "--limit", "-n", help="Maximum results."),
+    mode: str | None = typer.Option(
+        None, "--mode", help="Search mode: keyword, semantic, or hybrid."
+    ),
+    page_type: str | None = typer.Option(
+        None, "--type", "-t", help="Filter by type: video, entity, topic, concept."
+    ),
+    tag: str | None = typer.Option(None, "--tag", help="Filter by tag."),
 ) -> None:
-    """Search wiki pages via full-text search."""
+    """Search wiki pages via keyword, semantic, or hybrid search."""
     svc = _get_service()
-    results = svc.wiki_search(query, limit=limit)
+    try:
+        pt = WikiPageType(page_type) if page_type else None
+        results = svc.wiki_search(
+            query,
+            limit=limit,
+            mode=mode,
+            page_type=pt,
+            tag=tag,
+        )
+    except (ValueError, EmbeddingError) as e:
+        typer.echo(f"❌ {e}", err=True)
+        raise typer.Exit(code=1)
     if not results:
         typer.echo("No results found.")
         return
     for i, page in enumerate(results, 1):
         tags = f" [{', '.join(page.tags)}]" if page.tags else ""
         typer.echo(f"  {i}. [{page.page_type.value:<8s}] {page.title} ({page.slug}){tags}")
+
+
+@app.command(name="reindex-embeddings")
+def reindex_embeddings() -> None:
+    """Rebuild the local embedding index for all wiki pages."""
+    svc = _get_service()
+    try:
+        stats = svc.reindex_embeddings()
+        typer.echo(
+            f"✅ Reindexed {stats['pages']} pages, {stats['chunks']} chunks"
+        )
+    except (RuntimeError, EmbeddingError) as e:
+        typer.echo(f"❌ {e}", err=True)
+        raise typer.Exit(code=1)
 
 
 @wiki_app.command(name="toc")
