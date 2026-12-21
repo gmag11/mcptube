@@ -18,6 +18,7 @@ env/
 .idea/
 *.swp
 *.swo
+.opencode
 
 # mcptube data
 .mcptube/
