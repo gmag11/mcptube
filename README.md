@@ -298,6 +298,44 @@ pip install mcptube
 mcptube --help
 ```
 
+### Docker (server mode)
+
+The repository includes a `Dockerfile`, `docker-compose.yaml`, and a `setup-mcptube.sh` helper. The image builds this fork from source using `uv` and bundles Python 3.12, ffmpeg, and yt-dlp.
+
+```bash
+cp .env.example .env    # optional: add your BYOK LLM API keys
+./setup-mcptube.sh
+```
+
+Or run Docker Compose directly (use a fresh build to get the latest `yt-dlp`):
+
+```bash
+docker compose build --pull --no-cache && docker compose up -d
+```
+
+The MCP server is exposed at `http://127.0.0.1:9093/mcp` and library data is persisted in the `mcptube-data` volume. Configure your MCP client with that URL (see [MCP Client Setup](#-mcp-client-setup)).
+
+- The port is bound to `127.0.0.1` because the server has no authentication. Change it in `docker-compose.yaml` if you need LAN access.
+- `yt-dlp` is installed as a dependency at image build time and does not update automatically. Rebuild without cache to always pick up the latest version:
+
+```bash
+docker compose build --pull --no-cache && docker compose up -d
+```
+
+### Published image and CI
+
+The GitHub Actions workflow `.github/workflows/docker-publish.yml` builds and publishes the image to GHCR (`ghcr.io/<owner>/<repo>:latest`, plus the Git tag name on tag pushes):
+
+- **On tag push**: always builds and publishes the image.
+- **Monthly** (first day of the month at 06:00 UTC): checks the latest `yt-dlp` version on PyPI and builds only if it differs from the `YTDLP_VERSION` repository variable.
+- **Manual**: can be triggered with `workflow_dispatch`.
+
+Requirements in the repository settings:
+
+- Variable `YTDLP_VERSION` (Settings → Secrets and variables → Actions → Variables) stores the last built `yt-dlp` version. The workflow updates it after each successful build.
+
+The image is pulled from GHCR with `docker pull ghcr.io/<owner>/<repo>:latest`. Packages are private by default; set the package visibility to public if you want anonymous pulls.
+
 ---
 
 ## 🚀 Quick Start
