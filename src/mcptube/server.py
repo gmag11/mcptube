@@ -19,6 +19,7 @@ from mcptube.wiki.models import (
     WikiPageType,
 )
 from mcptube.wiki.storage import FileWikiRepository
+from mcptube.web.routes import register_web_routes
 
 
 mcp = FastMCP(
@@ -672,3 +673,7 @@ def _page_detail(page) -> dict:
         })
 
     return base
+
+
+# --- Web dashboard & JSON API ---
+register_web_routes(mcp, lambda: _get_service())

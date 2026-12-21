@@ -48,6 +48,10 @@ class VideoDiscovery:
     def __init__(self, llm: LLMClient) -> None:
         self._llm = llm
 
+    def search(self, topic: str) -> list[DiscoveredVideo]:
+        """Return raw YouTube search results without LLM filtering."""
+        return self._search_youtube(topic)
+
     def discover(self, topic: str) -> DiscoveryResult:
         """Search YouTube for videos on a topic, filter, and cluster.
 

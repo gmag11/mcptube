@@ -251,6 +251,10 @@ class FileWikiRepository(WikiRepository):
             return self._semantic_search(query, limit, page_type=page_type, tag=tag)
         return self._hybrid_search(query, limit, page_type=page_type, tag=tag)
 
+    def resolve_search_mode(self, mode: str | None) -> str:
+        """Return the effective search mode for the given request."""
+        return self._resolve_search_mode(mode)
+
     def _resolve_search_mode(self, mode: str | None) -> str:
         if mode is None:
             if self._embedding_indexer and not self._embedding_indexer.is_index_stale():

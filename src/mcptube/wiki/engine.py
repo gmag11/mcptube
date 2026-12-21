@@ -25,6 +25,18 @@ class WikiEngine:
         self._extractor = KnowledgeExtractor(llm)
         self._updater = WikiUpdater(repo, llm)
 
+    @property
+    def embedding_indexer(self):
+        """Return the embedding indexer configured on the repository, if any."""
+        return getattr(self._repo, "embedding_indexer", None)
+
+    def resolve_search_mode(self, mode: str | None) -> str:
+        """Return the effective search mode for the given request."""
+        resolver = getattr(self._repo, "resolve_search_mode", None)
+        if resolver is not None:
+            return resolver(mode)
+        return "keyword"
+
     # --- Ingestion ---
 
     def ingest_video(

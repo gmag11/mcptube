@@ -4,19 +4,19 @@ import logging
 from pathlib import Path
 
 from mcptube.config import settings
-from mcptube.ingestion.frames import FrameExtractionError, FrameExtractor
-from mcptube.ingestion.youtube import ExtractionError, YouTubeExtractor
+from mcptube.ingestion.frames import FrameExtractor
+from mcptube.ingestion.youtube import YouTubeExtractor
 from mcptube.llm import LLMClient, LLMError
 from mcptube.models import Video
 from mcptube.report import Report, ReportBuilder
-from mcptube.discovery import DiscoveryResult, VideoDiscovery
+from mcptube.report_store import ReportStore
+from mcptube.discovery import DiscoveredVideo, DiscoveryResult, VideoDiscovery
 from mcptube.storage.repository import VideoRepository
 from mcptube.wiki.engine import WikiEngine
-from mcptube.wiki.models import WikiPageBase, WikiPageType
+from mcptube.wiki.models import VideoPage, WikiPageBase, WikiPageType
 
 from mcptube.ingestion.scene_frames import SceneFrameError, SceneFrameExtractor
 from mcptube.ingestion.vision import VisionDescriber
-from mcptube.wiki.models import VideoPage
 
 
 logger = logging.getLogger(__name__)
@@ -51,7 +51,7 @@ class McpTubeService:
         llm_client: LLMClient | None = None,
         scene_extractor: SceneFrameExtractor | None = None,
         vision_describer: VisionDescriber | None = None,
-
+        report_store: ReportStore | None = None,
     ) -> None:
         self._repo = repository
         self._extractor = extractor or YouTubeExtractor()
@@ -62,7 +62,7 @@ class McpTubeService:
         self._discovery: VideoDiscovery | None = None
         self._scene_extractor = scene_extractor or SceneFrameExtractor()
         self._vision_describer = vision_describer or VisionDescriber(self._llm)
-
+        self._report_store = report_store or ReportStore(settings.data_dir / "reports")
 
         if self._llm.available:
             self._discovery = VideoDiscovery(llm=self._llm)
@@ -334,6 +334,104 @@ class McpTubeService:
             tag=tag,
         )
 
+
+    @property
+    def llm_available(self) -> bool:
+        """Whether an LLM provider is configured for this service."""
+        return bool(self._llm and self._llm.available)
+
+    def resolve_search_mode(self, mode: str | None) -> str:
+        """Return the effective search mode for the configured wiki engine."""
+        if not self._wiki:
+            return "keyword"
+        return self._wiki.resolve_search_mode(mode)
+
+    # --- Embeddings / index status ---
+
+    def embedding_stats(self) -> dict:
+        """Return configuration, index coverage, and storage statistics."""
+        indexer = self._wiki.embedding_indexer if self._wiki else None
+        store = indexer.store if indexer is not None else None
+        wiki_pages = len(self.wiki_list()) if self._wiki else 0
+        chunks = store.count_chunks() if store is not None else 0
+        indexed_pages = store.count_pages() if store is not None else 0
+        chunks_by_type = store.count_chunks_by_page_type() if store is not None else {}
+        chunks_by_video = store.count_chunks_by_video() if store is not None else {}
+        stale = bool(indexer.is_index_stale()) if indexer is not None else False
+
+        if not settings.embedding_enabled:
+            status = "disabled"
+        elif indexer is None:
+            status = "unavailable"
+        elif stale:
+            status = "stale"
+        elif wiki_pages == 0:
+            status = "empty"
+        else:
+            status = "healthy"
+
+        metadata = store.get_metadata() if store is not None else None
+        cache_dir = settings.embedding_cache_dir or (settings.data_dir / "models")
+        storage_paths = {
+            "embeddings.db": settings.embedding_db_path,
+            "wiki.db": settings.data_dir / "wiki.db",
+            "mcptube.db": settings.db_path,
+        }
+        storage = []
+        for name, path in storage_paths.items():
+            storage.append({
+                "name": name,
+                "size_bytes": path.stat().st_size if path.is_file() else 0,
+                "path": str(path),
+            })
+
+        return {
+            "enabled": settings.embedding_enabled,
+            "available": indexer is not None,
+            "status": status,
+            "stale": stale,
+            "model": metadata.model if metadata else settings.embedding_model,
+            "revision": metadata.revision if metadata else settings.embedding_revision,
+            "dimensions": metadata.dimensions if metadata else settings.embedding_dimensions,
+            "configured_model": settings.embedding_model,
+            "configured_revision": settings.embedding_revision,
+            "configured_dimensions": settings.embedding_dimensions,
+            "backend": settings.embedding_backend,
+            "cache_dir": str(cache_dir),
+            "cache_bytes": _directory_size(cache_dir),
+            "chunks": chunks,
+            "indexed_pages": indexed_pages,
+            "wiki_pages": wiki_pages,
+            "chunks_by_page_type": chunks_by_type,
+            "chunks_by_video": chunks_by_video,
+            "storage": storage,
+        }
+
+    # --- Reports ---
+
+    @property
+    def report_store(self) -> ReportStore:
+        return self._report_store
+
+    def list_reports(self) -> list[dict]:
+        """List persisted generated reports."""
+        return self._report_store.list_reports()
+
+    def get_report(self, report_id: str) -> dict | None:
+        """Return a persisted report by ID."""
+        return self._report_store.get_report(report_id)
+
+    def delete_report(self, report_id: str) -> bool:
+        """Delete a persisted report by ID."""
+        return self._report_store.delete_report(report_id)
+
+    # --- Discovery ---
+
+    def search_youtube_videos(self, topic: str) -> list[DiscoveredVideo]:
+        """Search YouTube for a topic without LLM clustering."""
+        discovery = self._discovery or VideoDiscovery(llm=self._llm)
+        return discovery.search(topic)
+
     def reindex_embeddings(self) -> dict[str, int]:
         """Rebuild the embedding index for all wiki pages.
 
@@ -454,7 +552,6 @@ class McpTubeService:
         pages = self._wiki.search(query, limit=20)
         video_ids = []
         for page in pages:
-            from mcptube.wiki.models import VideoPage
             if isinstance(page, VideoPage):
                 video_ids.append(page.video_id)
             elif hasattr(page, "contributions"):
@@ -466,7 +563,6 @@ class McpTubeService:
                     if r.video_id not in video_ids:
                         video_ids.append(r.video_id)
 
-        from mcptube.wiki.models import VideoPage 
 
         # Collect key frames from wiki VideoPages
         wiki_frames = {}
@@ -613,3 +709,17 @@ class McpTubeService:
             mins, secs = divmod(int(seg.start), 60)
             lines.append(f"[{mins:02d}:{secs:02d}] {seg.text}")
         return "\n".join(lines)
+
+
+def _directory_size(path: Path) -> int:
+    """Return total size of files under a directory, ignoring missing paths."""
+    try:
+        if not path.is_dir():
+            return 0
+        return sum(
+            item.stat().st_size
+            for item in path.rglob("*")
+            if item.is_file()
+        )
+    except OSError:
+        return 0

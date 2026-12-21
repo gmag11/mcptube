@@ -156,6 +156,25 @@ class SQLiteEmbeddingStore:
         ).fetchone()
         return int(row["count"])
 
+    def count_chunks_by_page_type(self) -> dict[str, int]:
+        """Return chunk counts grouped by wiki page type."""
+        rows = self._conn.execute(
+            "SELECT page_type, COUNT(*) AS count FROM embedding_chunks GROUP BY page_type"
+        ).fetchall()
+        return {row["page_type"]: int(row["count"]) for row in rows}
+
+    def count_chunks_by_video(self) -> dict[str, int]:
+        """Return chunk counts grouped by referenced video ID."""
+        rows = self._conn.execute(
+            """
+            SELECT video_id, COUNT(*) AS count
+            FROM embedding_chunks
+            WHERE video_id IS NOT NULL
+            GROUP BY video_id
+            """
+        ).fetchall()
+        return {row["video_id"]: int(row["count"]) for row in rows}
+
     def replace_page(
         self,
         slug: str,

@@ -312,9 +312,9 @@ Or run Docker Compose directly (use a fresh build to get the latest `yt-dlp`):
 docker compose build --pull --no-cache && docker compose up -d
 ```
 
-The MCP server is exposed at `http://127.0.0.1:9093/mcp` and library data is persisted in the `mcptube-data` volume. Configure your MCP client with that URL (see [MCP Client Setup](#-mcp-client-setup)).
+The MCP server is exposed at `http://127.0.0.1:9093/mcp`, the web dashboard is served at `http://127.0.0.1:9093/`, and library data is persisted in the `mcptube-data` volume. Configure your MCP client with the `/mcp` URL (see [MCP Client Setup](#-mcp-client-setup)).
 
-- The port is bound to `127.0.0.1` because the server has no authentication. Change it in `docker-compose.yaml` if you need LAN access.
+- The port is bound to `127.0.0.1` because authentication is not implemented yet. Change it in `docker-compose.yaml` if you need LAN access.
 - `yt-dlp` is installed as a dependency at image build time and does not update automatically. Rebuild without cache to always pick up the latest version:
 
 ```bash
@@ -439,10 +439,43 @@ mcptube wiki toc
 
 | Command | Description |
 |---------|-------------|
-| `mcptube serve` | Start MCP server over HTTP (default `127.0.0.1:9093`) |
-| `mcptube serve --stdio` | Start MCP server over stdio (for Claude Desktop) |
+| `mcptube serve` | Start MCP server + web dashboard over HTTP (default `127.0.0.1:9093`) |
+| `mcptube serve --stdio` | Use stdio transport instead of HTTP (for Claude Desktop) |
 | `mcptube serve --host <host> --port <port>` | Custom host/port |
 | `mcptube serve --reload` | Hot-reload mode for development |
+
+---
+
+## 🖥️ Web Dashboard
+
+`mcptube serve` also serves a responsive dashboard at `http://<host>:<port>/` (MCP remains at `/mcp`). Every screen reads real data from the library:
+
+- **Overview** — real library counts, recent pages/videos, and search pipeline status.
+- **Search** — hybrid, semantic or keyword search with page-type and tag filters.
+- **Video Library** — filter/sort/paginate videos, add or remove videos, inspect transcripts and chapters, extract frames.
+- **Wiki Pages** — browse/filter pages, inspect entities, topics, concepts and video notes, rebuild embeddings.
+- **Ask Wiki** — grounded Q&A with cited sources and retrieval details (requires a configured LLM provider).
+- **Embeddings & Index** — runtime status, per-type chunk distribution, configuration, storage sizes and reindex action.
+- **Reports** — generate and persist single-video, cross-video and theme-synthesis reports in `<data_dir>/reports`.
+- **Discovery** — search YouTube by topic and add results to the library.
+
+The JSON API is available under `/api/*` (for example `GET /api/overview`, `GET /api/search?q=...`, `POST /api/videos`). The dashboard supersedes mock-only design elements from the FigCraft source such as saved searches, playlist import, log viewers and unsupported filters; only operations backed by the service layer are exposed.
+
+### Authentication (scaffold only)
+
+Authentication is **not enforced yet**. Configuration fields are prepared for a future provider-based implementation, including OIDC:
+
+| Variable | Purpose |
+|----------|---------|
+| `MCPTUBE_AUTH_ENABLED` | Enable authentication (default `false`) |
+| `MCPTUBE_AUTH_PROVIDER` | Provider: `none` (default) or `oidc` |
+| `MCPTUBE_OIDC_ISSUER_URL` | OIDC issuer URL |
+| `MCPTUBE_OIDC_CLIENT_ID` / `MCPTUBE_OIDC_CLIENT_SECRET` | OIDC client credentials |
+| `MCPTUBE_OIDC_SCOPES` | Requested scopes (default `openid profile email`) |
+| `MCPTUBE_OIDC_REDIRECT_PATH` | Reserved callback path (default `/auth/callback`) |
+| `MCPTUBE_AUTH_SESSION_SECRET` | Reserved session signing secret |
+
+`mcptube.auth` defines the provider contract and configuration/status helpers; `GET /api/auth/status` reports the safe, secret-free state. Enabling auth before a provider is implemented fails closed at startup instead of running unprotected.
 
 
 ---
