@@ -867,6 +867,9 @@ class AuthStore:
     def set_registration_enabled(self, enabled: bool) -> None:
         self.set_setting("registration_enabled", "1" if enabled else "0")
 
+    def set_local_login_enabled(self, enabled: bool) -> None:
+        self.set_setting("local_login_enabled", "1" if enabled else "0")
+
     # --- OIDC flow state ---
 
     def save_oidc_state(

@@ -574,10 +574,16 @@ def register_web_routes(mcp, get_service: Callable[[], McpTubeService]) -> None:
             return _error("OIDC is not configured", 400, "oidc_unavailable")
         client = OIDCClient(settings)
         service = AuthService(settings)
-        unlinked = await run_in_threadpool(
-            service.unlink_oidc, request.state.auth.user.id, client.provider_key
+        result = await run_in_threadpool(
+            service.unlink_oidc, request.state.auth, client.provider_key
         )
-        return JSONResponse({"status": "unlinked", "unlinked": unlinked})
+        return JSONResponse({
+            "status": "unlinked",
+            "unlinked": result["unlinked"],
+            "auto_enabled_local_login": result["auto_enabled_local_login"],
+            "local_enabled": service.local_login_enabled(),
+            "auth": get_auth_status(),
+        })
 
     @mcp.custom_route("/api/admin/registration", methods=["POST"], include_in_schema=False)
     @_protected(mutating=True)

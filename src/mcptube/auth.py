@@ -419,8 +419,16 @@ class AuthService:
     def revoke_token(self, user_id: int, token_id: int) -> bool:
         return self.store.revoke_api_token(user_id, token_id)
 
-    def unlink_oidc(self, user_id: int, provider: str) -> bool:
-        return self.store.unlink_oidc_identity(user_id, provider)
+    def unlink_oidc(self, ctx: AuthContext, provider: str) -> dict[str, bool]:
+        unlinked = self.store.unlink_oidc_identity(ctx.user.id, provider)
+        auto_enabled_local_login = False
+        if unlinked and ctx.user.is_admin and not self.local_login_enabled():
+            self.store.set_setting("local_login_enabled", "1")
+            auto_enabled_local_login = True
+        return {
+            "unlinked": unlinked,
+            "auto_enabled_local_login": auto_enabled_local_login,
+        }
 
     def client_key(self, request: Request) -> str:
         forwarded = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()

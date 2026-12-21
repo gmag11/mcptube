@@ -470,6 +470,7 @@ Authentication is **disabled by default** (`MCPTUBE_AUTH_ENABLED=false`). When e
 Local accounts use username/password credentials with scrypt password hashes stored in `<data_dir>/auth.db`. Sessions are server-side, delivered as `HttpOnly`/`SameSite=Lax` cookies (marked `Secure` when `MCPTUBE_PUBLIC_URL` is HTTPS), and mutating API calls require an `X-CSRF-Token` header.
 
 - The **first local user created is automatically an administrator** (whether created through registration or CLI).
+- If an **administrator unlinks their OIDC identity while local password sign-in is disabled, local sign-in is automatically re-enabled** (persisted setting) to prevent administrator lockout; non-admin unlinks do not change the global local-sign-in setting.
 - Local self-registration is controlled by `MCPTUBE_AUTH_ALLOW_REGISTRATION` (default `true`) and can be disabled/enabled at runtime by an administrator in **Account → Administration**. When disabled, `POST /api/auth/register` returns HTTP 403 and the login page hides the registration form.
 - Local username/password sign-in is controlled by `MCPTUBE_AUTH_LOCAL_ENABLED` (default `true`) and can also be disabled/enabled at runtime by an administrator. Disabling it blocks password login and registration while keeping OIDC login available. Existing sessions remain until logout/expiry, and CLI commands remain available as break-glass recovery.
 - Admins can also toggle both settings with `mcptube auth set-registration on|off` and `mcptube auth set-local-login on|off`.
@@ -493,7 +494,7 @@ OIDC is enabled when `MCPTUBE_OIDC_ISSUER_URL`, `MCPTUBE_OIDC_CLIENT_ID` and `MC
 - `{MCPTUBE_PUBLIC_URL}{MCPTUBE_OIDC_REDIRECT_PATH}` (default `/auth/callback`) for dashboard login and account linking.
 - `{MCPTUBE_PUBLIC_URL}{MCPTUBE_OIDC_MCP_REDIRECT_PATH}` (default `/auth/mcp/callback`) for MCP OAuth clients.
 
-OIDC identities are **never auto-provisioned or matched by email**. Sign in locally first, open **Account**, and click **Link Authentik** to bind the OIDC subject to your local user. OIDC login (dashboard and MCP OAuth) only succeeds for identities linked to an enabled local user. Unlinking is available from Account with confirmation and keeps local password login working.
+OIDC identities are **never auto-provisioned or matched by email**. Sign in locally first, open **Account**, and click **Link Authentik** to bind the OIDC subject to your local user. OIDC login (dashboard and MCP OAuth) only succeeds for identities linked to an enabled local user. Unlinking is available from Account with confirmation and keeps local password login working; if an administrator unlinks while local password sign-in is disabled, local sign-in is automatically re-enabled to avoid lockout.
 
 #### MCP authentication (OAuth and bearer token)
 

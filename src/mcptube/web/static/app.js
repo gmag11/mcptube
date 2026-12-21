@@ -2620,15 +2620,27 @@
     const unlinkButton = event.target.closest('[data-action="unlink-oidc"]');
     if (unlinkButton) {
       event.preventDefault();
+      const user = state.authUser || {};
+      const localDisabled = Boolean(state.authStatus && state.authStatus.local_enabled === false);
+      const willEnableLocal = Boolean(user.is_admin && localDisabled);
+      let unlinkMessage = "Local username and password sign-in will remain available. You can link the identity again later.";
+      if (willEnableLocal) {
+        unlinkMessage = "Unlinking your OIDC identity as administrator will automatically re-enable username and password sign-in so you are not locked out. You can link the identity again later.";
+      } else if (localDisabled) {
+        unlinkMessage = "Username and password sign-in is currently disabled. After unlinking, an administrator may need to re-enable it before you can sign in again.";
+      }
       const confirmed = await confirmAction({
         title: "Unlink OIDC identity",
-        message: "Local username and password sign-in will remain available. You can link the identity again later.",
+        message: unlinkMessage,
         confirmLabel: "Unlink",
       });
       if (!confirmed) return;
       try {
-        await api("/api/auth/oidc/unlink", { method: "POST" });
-        toast("OIDC identity unlinked.");
+        const result = await api("/api/auth/oidc/unlink", { method: "POST" });
+        if (result.auth) state.authStatus = result.auth;
+        toast(result.auto_enabled_local_login
+          ? "OIDC identity unlinked. Username and password sign-in re-enabled."
+          : "OIDC identity unlinked.");
         render();
       } catch (error) {
         toast(error.message, "error");

@@ -605,3 +605,65 @@ class TestRegistrationAndAdmin:
         me = client.get("/api/auth/me")
         assert me.status_code == 200
         assert me.json()["user"]["username"] == "admin"
+
+
+class TestUnlinkLockoutProtection:
+    def _link_current_user(self, client, oidc_provider, sub: str):
+        authorize_url = _authorize_params(client, "/auth/oidc/link")
+        code = oidc_provider.issue_code(authorize_url, sub=sub)
+        state = parse_qs(urlparse(authorize_url).query)["state"][0]
+        response = client.get(
+            "/auth/callback", params={"code": code, "state": state}, follow_redirects=False
+        )
+        assert response.headers["location"] == "/?auth_notice=linked#/account"
+
+    def test_admin_unlink_reenables_local_login(self, client, auth_service, oidc_provider):
+        admin = auth_service.create_user("admin", "password-123")
+        assert admin.is_admin
+        csrf = _login(client, "admin", "password-123").json()["csrf_token"]
+        self._link_current_user(client, oidc_provider, "admin-oidc-sub")
+        disabled = client.post(
+            "/api/admin/local-login",
+            json={"enabled": False},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert disabled.status_code == 200
+        assert client.get("/api/auth/status").json()["local_enabled"] is False
+
+        unlinked = client.post("/api/auth/oidc/unlink", headers={"X-CSRF-Token": csrf})
+        assert unlinked.status_code == 200
+        body = unlinked.json()
+        assert body["unlinked"] is True
+        assert body["auto_enabled_local_login"] is True
+        assert body["local_enabled"] is True
+        assert body["auth"]["local_enabled"] is True
+        assert client.get("/api/auth/status").json()["local_enabled"] is True
+        me = client.get("/api/auth/me").json()
+        assert me["user"]["oidc_identity"] is None
+        assert me["auth"]["local_enabled"] is True
+
+        # Password login works again after signing out.
+        assert client.post("/api/auth/logout", headers={"X-CSRF-Token": csrf}).status_code == 200
+        client.cookies.clear()
+        assert _login(client, "admin", "password-123").status_code == 200
+
+    def test_non_admin_unlink_does_not_change_local_login_setting(
+        self, client, auth_service, oidc_provider
+    ):
+        auth_service.create_user("admin", "password-123")
+        member = auth_service.create_user("member", "password-123")
+        assert member.is_admin is False
+        csrf = _login(client, "member", "password-123").json()["csrf_token"]
+        self._link_current_user(client, oidc_provider, "member-oidc-sub")
+        auth_service.store.set_local_login_enabled(False)
+        assert client.get("/api/auth/status").json()["local_enabled"] is False
+        unlinked = client.post("/api/auth/oidc/unlink", headers={"X-CSRF-Token": csrf})
+        assert unlinked.status_code == 200
+        body = unlinked.json()
+        assert body["unlinked"] is True
+        assert body["auto_enabled_local_login"] is False
+        assert body["local_enabled"] is False
+        status = client.get("/api/auth/status").json()
+        assert status["local_enabled"] is False
+        assert status["registration_enabled"] is False
+        assert auth_service.store.get_setting("local_login_enabled") == "0"
