@@ -324,7 +324,7 @@ docker compose build --pull --no-cache && docker compose up -d
 
 ### Published image and CI
 
-The GitHub Actions workflow `.github/workflows/docker-publish.yml` builds and publishes the image to GHCR (`ghcr.io/<owner>/<repo>`):
+The GitHub Actions workflow `.github/workflows/docker-publish.yml` builds and publishes multi-architecture images (`linux/amd64` and `linux/arm64`) to GHCR (`ghcr.io/<owner>/<repo>`):
 
 - **On tag push**: always builds and publishes the image.
 - **Monthly** (first day of the month at 06:00 UTC): checks the latest `yt-dlp` version on PyPI and compares it with the `io.mcptube.yt-dlp.version` label of the published `latest` image, building only if they differ.
