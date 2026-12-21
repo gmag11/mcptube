@@ -249,7 +249,7 @@ Return ONLY the overview text. No markdown formatting, no headers."""
             contributions=contributions_text,
         )
 
-        return self._llm._complete(prompt, max_tokens=1024)
+        return self._llm._complete(prompt, max_tokens=4096)
 
     def _rewrite_entity_overview(self, page: EntityPage) -> str:
         """Use LLM to rewrite entity overview from all references."""
@@ -264,4 +264,4 @@ Return ONLY the overview text. No markdown formatting, no headers."""
             references=references_text,
         )
 
-        return self._llm._complete(prompt, max_tokens=512)
+        return self._llm._complete(prompt, max_tokens=2048)

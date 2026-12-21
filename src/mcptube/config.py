@@ -2,8 +2,12 @@
 
 from pathlib import Path
 
+from dotenv import find_dotenv, load_dotenv
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings
+
+# Load local .env files (e.g. COMMANDCODE_API_KEY, OPENAI_API_KEY, MCPTUBE_*).
+load_dotenv(find_dotenv(usecwd=True))
 
 
 class Settings(BaseSettings):
@@ -31,6 +35,22 @@ class Settings(BaseSettings):
 
     # LLM (BYOK — used in CLI mode, wired up later)
     default_model: str = "gpt-4o"
+    llm_api_base: str | None = Field(
+        default=None,
+        description="Optional OpenAI-compatible API base URL for LLM requests",
+    )
+    commandcode_model: str = Field(
+        default="deepseek/deepseek-v4.1-flash",
+        description="Default model used when COMMANDCODE_API_KEY is configured",
+    )
+    llm_session_id: str | None = Field(
+        default=None,
+        description="Optional fixed session ID for providers that require session affinity",
+    )
+    ytdlp_cookies: Path | None = Field(
+        default=None,
+        description="Optional Netscape cookies file for yt-dlp (defaults to ./cookies.txt when non-empty)",
+    )
 
     # Embeddings (optional local semantic search)
     embedding_enabled: bool = Field(
@@ -78,6 +98,21 @@ class Settings(BaseSettings):
     def embedding_db_path(self) -> Path:
         """SQLite database path for the optional embedding index."""
         return self.data_dir / "embeddings.db"
+
+    @property
+    def ytdlp_cookiefile(self) -> str | None:
+        """Return the cookies file path only when present and non-empty."""
+        candidates: list[Path] = []
+        if self.ytdlp_cookies:
+            candidates.append(self.ytdlp_cookies.expanduser())
+        candidates.extend([
+            self.data_dir / "cookies.txt",
+            Path("cookies.txt"),
+        ])
+        for candidate in candidates:
+            if candidate.is_file() and candidate.stat().st_size > 0:
+                return str(candidate)
+        return None
 
     def ensure_dirs(self) -> None:
         """Create all required directories if they don't exist."""

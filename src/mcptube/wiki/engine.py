@@ -140,7 +140,7 @@ Guidelines:
 - If multiple videos offer different perspectives, present all of them
 - Be thorough but concise"""
 
-        return self._llm._complete(prompt, max_tokens=4096)
+        return self._llm._complete(prompt, max_tokens=16384)
 
     # --- Page access ---
 

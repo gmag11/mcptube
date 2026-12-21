@@ -5,9 +5,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from mcptube.config import settings
 from mcptube.embeddings import EmbeddingBackend, EmbeddingError, IndexMetadata
 from mcptube.models import Chapter, TranscriptSegment, Video
 from mcptube.storage.sqlite import SQLiteVideoRepository
+
+
+@pytest.fixture(autouse=True)
+def _disable_global_embeddings(monkeypatch):
+    """Keep tests independent from local .env embedding settings."""
+    monkeypatch.setattr(settings, "embedding_enabled", False)
 
 
 class FakeEmbeddingBackend(EmbeddingBackend):
