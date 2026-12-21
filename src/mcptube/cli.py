@@ -33,6 +33,154 @@ wiki_app = typer.Typer(
 )
 app.add_typer(wiki_app, name="wiki")
 
+auth_app = typer.Typer(
+    name="auth",
+    help="Manage local accounts and personal access tokens.",
+    no_args_is_help=True,
+)
+app.add_typer(auth_app, name="auth")
+
+
+def _auth_service():
+    from mcptube.auth import AuthService
+
+    return AuthService(settings)
+
+
+@auth_app.command("create-user")
+def auth_create_user(
+    username: str = typer.Argument(..., help="Local username."),
+    display_name: str | None = typer.Option(None, "--display-name", help="Display name."),
+    email: str | None = typer.Option(None, "--email", help="Optional email address."),
+) -> None:
+    """Create a local user account with an interactive password prompt."""
+    from mcptube.auth_store import AuthError
+
+    password = typer.prompt("Password", hide_input=True, confirmation_prompt=True)
+    try:
+        user = _auth_service().create_user(
+            username,
+            password,
+            display_name=display_name,
+            email=email,
+        )
+    except (AuthError, ValueError) as exc:
+        typer.echo(f"❌ {exc}", err=True)
+        raise typer.Exit(code=1)
+    typer.echo(f"✅ Created user: {user.username} (id {user.id})")
+
+
+@auth_app.command("set-password")
+def auth_set_password(
+    username: str = typer.Argument(..., help="Local username."),
+) -> None:
+    """Reset a local user's password and revoke their sessions and tokens."""
+    from mcptube.auth_store import AuthError
+
+    password = typer.prompt("New password", hide_input=True, confirmation_prompt=True)
+    try:
+        user = _auth_service().set_password(username, password)
+    except (AuthError, ValueError) as exc:
+        typer.echo(f"❌ {exc}", err=True)
+        raise typer.Exit(code=1)
+    typer.echo(f"✅ Password updated for {user.username}; existing sessions revoked")
+
+
+@auth_app.command("list-users")
+def auth_list_users() -> None:
+    """List local user accounts."""
+    users = _auth_service().store.list_users()
+    if not users:
+        typer.echo("No local users. Create one with 'mcptube auth create-user <username>'.")
+        return
+    for user in users:
+        status = "active" if user.is_active else "disabled"
+        role = "admin" if user.is_admin else "member"
+        label = f" ({user.display_name})" if user.display_name else ""
+        typer.echo(f"  {user.id:>4}  {user.username}{label}  [{status}, {role}]")
+
+
+@auth_app.command("disable-user")
+def auth_disable_user(username: str = typer.Argument(..., help="Local username.")) -> None:
+    """Disable a local user and revoke their sessions and tokens."""
+    from mcptube.auth_store import AuthError
+
+    try:
+        user = _auth_service().set_active(username, False)
+    except AuthError as exc:
+        typer.echo(f"❌ {exc}", err=True)
+        raise typer.Exit(code=1)
+    typer.echo(f"✅ Disabled user: {user.username}")
+
+
+@auth_app.command("enable-user")
+def auth_enable_user(username: str = typer.Argument(..., help="Local username.")) -> None:
+    """Re-enable a disabled local user."""
+    from mcptube.auth_store import AuthError
+
+    try:
+        user = _auth_service().set_active(username, True)
+    except AuthError as exc:
+        typer.echo(f"❌ {exc}", err=True)
+        raise typer.Exit(code=1)
+    typer.echo(f"✅ Enabled user: {user.username}")
+
+
+@auth_app.command("set-registration")
+def auth_set_registration(
+    state: str = typer.Argument(..., help="Registration state: on or off."),
+) -> None:
+    """Enable or disable local self-registration of new users."""
+    normalized = state.strip().lower()
+    if normalized not in {"on", "off", "true", "false", "1", "0"}:
+        typer.echo("❌ State must be on or off.", err=True)
+        raise typer.Exit(code=1)
+    enabled = normalized in {"on", "true", "1"}
+    _auth_service().store.set_registration_enabled(enabled)
+    typer.echo(f"✅ Local registration {'enabled' if enabled else 'disabled'}")
+
+
+@auth_app.command("set-local-login")
+def auth_set_local_login(
+    state: str = typer.Argument(..., help="Local sign-in state: on or off."),
+) -> None:
+    """Enable or disable local username/password sign-in."""
+    normalized = state.strip().lower()
+    if normalized not in {"on", "off", "true", "false", "1", "0"}:
+        typer.echo("❌ State must be on or off.", err=True)
+        raise typer.Exit(code=1)
+    enabled = normalized in {"on", "true", "1"}
+    _auth_service().store.set_setting("local_login_enabled", "1" if enabled else "0")
+    typer.echo(f"✅ Local username/password sign-in {'enabled' if enabled else 'disabled'}")
+
+
+@auth_app.command("create-token")
+def auth_create_token(
+    username: str = typer.Argument(..., help="Local username."),
+    name: str = typer.Option("CLI token", "--name", help="Label for the token."),
+    expires_in_days: int | None = typer.Option(
+        None, "--expires-in-days", help="Optional expiry in days."
+    ),
+) -> None:
+    """Create a personal access token and print the raw value once."""
+    from mcptube.auth_store import AuthError
+
+    service = _auth_service()
+    user = service.store.get_user_by_username(username)
+    if user is None:
+        typer.echo(f"❌ User not found: {username}", err=True)
+        raise typer.Exit(code=1)
+    try:
+        raw_token, token = service.create_token(
+            user.id, name, expires_in_days=expires_in_days
+        )
+    except (AuthError, ValueError) as exc:
+        typer.echo(f"❌ {exc}", err=True)
+        raise typer.Exit(code=1)
+    typer.echo(f"✅ Personal access token created for {user.username} ({token.name})")
+    typer.echo("   Store it now; it will not be shown again:")
+    typer.echo(f"   {raw_token}")
+
 
 def _get_service() -> McpTubeService:
     """Create a service instance with default dependencies."""
@@ -618,12 +766,14 @@ def serve(
     reload: bool = typer.Option(False, "--reload", help="Enable hot-reload for development."),
 ) -> None:
     """Start the mcptube MCP server."""
-    from mcptube.auth import build_auth_provider
+    from mcptube.auth import validate_auth_config
+    from mcptube.mcp_auth import configure_server_auth
     from mcptube.server import mcp
 
     try:
-        build_auth_provider(settings)
-    except (NotImplementedError, RuntimeError, ValueError) as e:
+        validate_auth_config(settings)
+        configure_server_auth(mcp, settings)
+    except (RuntimeError, ValueError) as e:
         typer.echo(f"❌ {e}", err=True)
         raise typer.Exit(code=1)
 

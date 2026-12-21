@@ -8,7 +8,8 @@ from mcptube.config import Settings
 
 
 class TestSettings:
-    def test_default_settings(self):
+    def test_default_settings(self, monkeypatch):
+        monkeypatch.delenv("MCPTUBE_HOST", raising=False)
         s = Settings()
         assert s.host == "127.0.0.1"
         assert s.port == 9093

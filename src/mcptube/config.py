@@ -33,26 +33,54 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 9093
 
-    # Authentication (scaffold only — not enforced yet)
+    # Authentication
     auth_enabled: bool = Field(
         default=False,
-        description="Enable authentication. Disabled by default; providers are not implemented yet.",
+        description="Enable authentication for the dashboard, API and MCP endpoint.",
     )
-    auth_provider: str = Field(
-        default="none",
-        description="Authentication provider: none or oidc (scaffold only).",
+    public_url: str | None = Field(
+        default=None,
+        description=(
+            "Externally reachable origin (for example https://mcptube.example.com) used for "
+            "OIDC redirects, MCP OAuth metadata and Secure cookies behind a reverse proxy."
+        ),
+    )
+    auth_session_ttl_hours: int = Field(
+        default=168,
+        description="Lifetime of a web login session in hours.",
+    )
+    auth_allow_registration: bool = Field(
+        default=True,
+        description=(
+            "Initial default for local self-registration of new users. Administrators can "
+            "override this at runtime from the account admin settings."
+        ),
+    )
+    auth_local_enabled: bool = Field(
+        default=True,
+        description=(
+            "Initial default for local username/password sign-in. Administrators can "
+            "disable or re-enable it at runtime."
+        ),
+    )
+    auth_cookie_secure: bool | None = Field(
+        default=None,
+        description=(
+            "Override the Secure flag for the session cookie. Defaults to true when "
+            "MCPTUBE_PUBLIC_URL uses https."
+        ),
     )
     oidc_issuer_url: str | None = Field(
         default=None,
-        description="OIDC issuer URL for future login integration.",
+        description="OIDC issuer URL (for example an Authentik application issuer).",
     )
     oidc_client_id: str | None = Field(
         default=None,
-        description="OIDC client ID for future login integration.",
+        description="OIDC client ID.",
     )
     oidc_client_secret: str | None = Field(
         default=None,
-        description="OIDC client secret for future login integration.",
+        description="OIDC client secret.",
     )
     oidc_scopes: str = Field(
         default="openid profile email",
@@ -60,11 +88,21 @@ class Settings(BaseSettings):
     )
     oidc_redirect_path: str = Field(
         default="/auth/callback",
-        description="Callback path reserved for the future OIDC flow.",
+        description="Callback path for the dashboard OIDC login/link flow.",
+    )
+    oidc_mcp_redirect_path: str = Field(
+        default="/auth/mcp/callback",
+        description="Callback path used by the MCP OAuth proxy (separate from web login).",
+    )
+    oidc_display_name: str = Field(
+        default="Authentik",
+        description="Label shown on the OIDC login button.",
     )
     auth_session_secret: str | None = Field(
         default=None,
-        description="Secret reserved for signing future session cookies.",
+        description=(
+            "Optional secret used to sign MCP OAuth tokens. Defaults to the OIDC client secret."
+        ),
     )
 
     # LLM (BYOK — used in CLI mode, wired up later)
@@ -147,6 +185,65 @@ class Settings(BaseSettings):
             if candidate.is_file() and candidate.stat().st_size > 0:
                 return str(candidate)
         return None
+
+    @property
+    def oidc_fields(self) -> tuple[str | None, str | None, str | None]:
+        """Return the OIDC credentials trio for configuration checks."""
+        return self.oidc_issuer_url, self.oidc_client_id, self.oidc_client_secret
+
+    @property
+    def oidc_configured(self) -> bool:
+        """Return whether all required OIDC settings are present."""
+        issuer, client_id, client_secret = self.oidc_fields
+        return bool(issuer and client_id and client_secret)
+
+    @property
+    def oidc_partially_configured(self) -> bool:
+        """Return whether some, but not all, OIDC settings are present."""
+        values = self.oidc_fields
+        return any(values) and not all(values)
+
+    def public_origin(self) -> str | None:
+        """Return the normalized public origin, if configured."""
+        if not self.public_url:
+            return None
+        return self.public_url.rstrip("/")
+
+    def validate_auth(self) -> None:
+        """Validate authentication settings, failing closed on unsafe combinations."""
+        if self.oidc_partially_configured:
+            missing = [
+                name
+                for name, value in (
+                    ("MCPTUBE_OIDC_ISSUER_URL", self.oidc_issuer_url),
+                    ("MCPTUBE_OIDC_CLIENT_ID", self.oidc_client_id),
+                    ("MCPTUBE_OIDC_CLIENT_SECRET", self.oidc_client_secret),
+                )
+                if not value
+            ]
+            raise ValueError(
+                "OIDC configuration is incomplete: " + ", ".join(missing) + " required."
+            )
+        if not self.auth_enabled:
+            return
+        if self.oidc_configured:
+            origin = self.public_origin()
+            if not origin:
+                raise RuntimeError(
+                    "MCPTUBE_PUBLIC_URL is required when authentication with OIDC is enabled."
+                )
+            if not origin.startswith(("https://", "http://")):
+                raise RuntimeError(
+                    "MCPTUBE_PUBLIC_URL must be an absolute http(s) URL."
+                )
+        elif self.public_url:
+            origin = self.public_origin() or ""
+            if not origin.startswith(("https://", "http://")):
+                raise RuntimeError(
+                    "MCPTUBE_PUBLIC_URL must be an absolute http(s) URL."
+                )
+        if self.auth_session_ttl_hours <= 0:
+            raise ValueError("MCPTUBE_AUTH_SESSION_TTL_HOURS must be positive.")
 
     def ensure_dirs(self) -> None:
         """Create all required directories if they don't exist."""
