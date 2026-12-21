@@ -9,5 +9,6 @@ __pycache__
 .ruff_cache
 .mcptube
 .env
+cookies.txt
 tests
 docs

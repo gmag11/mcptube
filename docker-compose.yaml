@@ -14,6 +14,8 @@ services:
         required: false
     volumes:
       - mcptube-data:/home/mcptube/.mcptube
+      # Optional YouTube cookies (Netscape format); create cookies.txt first:
+      # - ./cookies.txt:/home/mcptube/.mcptube/cookies.txt:ro
     restart: unless-stopped
 
 volumes:

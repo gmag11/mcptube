@@ -1,4 +1,5 @@
 FROM ghcr.io/astral-sh/uv:latest AS uv
+FROM denoland/deno:bin-2.5.6 AS deno
 
 FROM python:3.12-slim
 
@@ -15,6 +16,7 @@ RUN apt-get update -qq && \
     install -d -o mcptube -g mcptube /home/mcptube/.mcptube
 
 COPY --from=uv /uv /uvx /bin/
+COPY --from=deno /deno /usr/local/bin/deno
 
 WORKDIR /app
 COPY pyproject.toml README.md ./
@@ -31,7 +33,8 @@ RUN EXTRAS="."; \
     fi
 
 ENV HOME=/home/mcptube \
-    MCPTUBE_DATA_DIR=/home/mcptube/.mcptube
+    MCPTUBE_DATA_DIR=/home/mcptube/.mcptube \
+    MCPTUBE_YTDLP_COOKIES=/home/mcptube/.mcptube/cookies.txt
 
 USER mcptube
 
