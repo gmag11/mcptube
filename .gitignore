@@ -39,3 +39,9 @@ htmlcov/
 
 dist/
 *.egg-info/
+
+*.log
+*.txt
+*.html
+
+test.md

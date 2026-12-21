@@ -1,4 +1,4 @@
-"""Core business logic for mcptube."""
+"""Core business logic for mcptube-vision."""
 
 import logging
 from pathlib import Path
@@ -6,14 +6,17 @@ from pathlib import Path
 from mcptube.config import settings
 from mcptube.ingestion.frames import FrameExtractionError, FrameExtractor
 from mcptube.ingestion.youtube import ExtractionError, YouTubeExtractor
-from mcptube.models import Video
-from mcptube.storage.repository import VideoRepository
-from mcptube.storage.vectorstore import SearchResult, VectorStore
 from mcptube.llm import LLMClient, LLMError
+from mcptube.models import Video
 from mcptube.report import Report, ReportBuilder
 from mcptube.discovery import DiscoveryResult, VideoDiscovery
+from mcptube.storage.repository import VideoRepository
+from mcptube.wiki.engine import WikiEngine
+from mcptube.wiki.models import WikiPageBase, WikiPageType
 
-
+from mcptube.ingestion.scene_frames import SceneFrameError, SceneFrameExtractor
+from mcptube.ingestion.vision import VisionDescriber
+from mcptube.wiki.models import VideoPage
 
 
 logger = logging.getLogger(__name__)
@@ -43,22 +46,26 @@ class McpTubeService:
         self,
         repository: VideoRepository,
         extractor: YouTubeExtractor | None = None,
-        vectorstore: VectorStore | None = None,
+        wiki_engine: WikiEngine | None = None,
         frame_extractor: FrameExtractor | None = None,
         llm_client: LLMClient | None = None,
+        scene_extractor: SceneFrameExtractor | None = None,
+        vision_describer: VisionDescriber | None = None,
+
     ) -> None:
         self._repo = repository
         self._extractor = extractor or YouTubeExtractor()
-        self._vectorstore = vectorstore
+        self._wiki = wiki_engine
         self._frame_extractor = frame_extractor or FrameExtractor()
         self._llm = llm_client or LLMClient()
         self._report_builder: ReportBuilder | None = None
         self._discovery: VideoDiscovery | None = None
+        self._scene_extractor = scene_extractor or SceneFrameExtractor()
+        self._vision_describer = vision_describer or VisionDescriber(self._llm)
+
 
         if self._llm.available:
             self._discovery = VideoDiscovery(llm=self._llm)
-
-        if self._llm.available:
             self._report_builder = ReportBuilder(
                 llm=self._llm,
                 frame_extractor=self._frame_extractor,
@@ -66,14 +73,17 @@ class McpTubeService:
 
         settings.ensure_dirs()
 
-    def add_video(self, url: str) -> Video:
-        """Ingest a YouTube video into the library.
+    # --- Video ingestion ---
+
+    def add_video(self, url: str, text_only: bool = False) -> Video:
+        """Ingest a YouTube video into the library and wiki.
 
         Extracts metadata and transcript, persists to storage,
-        and indexes transcript segments into the vector store.
+        and builds wiki pages from the content.
 
         Args:
             url: YouTube video URL in any standard format.
+            text_only: If True, skip vision frame analysis.
 
         Returns:
             The ingested Video model.
@@ -94,23 +104,38 @@ class McpTubeService:
         video = self._extractor.extract(url)
         self._repo.save(video)
 
-        # Index transcript segments into vector store
-        if self._vectorstore and video.transcript:
-            indexed = self._vectorstore.index_video(video.video_id, video.transcript)
-            logger.info("Indexed %d segments into vector store", indexed)
-
-        # Auto-classify if LLM client is available
+        # Auto-classify if LLM is available
         if self._llm and self._llm.available:
             try:
                 video.tags = self._llm.classify(video.title, video.description, video.channel)
-                self._repo.save(video)  # re-save with tags
+                self._repo.save(video)
                 logger.info("Auto-classified: %s", video.tags)
             except LLMError as e:
                 logger.warning("Auto-classification failed: %s", e)
 
+        # Build wiki pages
+        # Vision pipeline + wiki ingest
+        if self._wiki and self._llm and self._llm.available:
+            try:
+                frame_descriptions = None
+                if not text_only:
+                    try:
+                        frames = self._scene_extractor.extract_scene_frames(video.video_id)
+                        frame_descriptions = self._vision_describer.describe_frames(frames)
+                        logger.info("Vision: described %d frames", len(frame_descriptions))
+                    except (SceneFrameError, LLMError) as e:
+                        logger.warning("Vision pipeline failed, continuing text-only: %s", e)
+
+                stats = self._wiki.ingest_video(video, frame_descriptions=frame_descriptions, text_only=text_only)
+                logger.info("Wiki ingest: %s", stats)
+            except LLMError as e:
+                logger.warning("Wiki ingest failed: %s", e)
+
 
         logger.info("Video added: %s — %s", video.video_id, video.title)
         return video
+
+    # --- Video management ---
 
     def list_videos(self) -> list[Video]:
         """List all videos in the library (metadata only, no transcripts)."""
@@ -118,12 +143,6 @@ class McpTubeService:
 
     def get_info(self, video_id: str) -> Video:
         """Get full video information including transcript.
-
-        Args:
-            video_id: YouTube video ID.
-
-        Returns:
-            Full Video model with transcript.
 
         Raises:
             VideoNotFoundError: If the video is not in the library.
@@ -134,10 +153,7 @@ class McpTubeService:
         return video
 
     def remove_video(self, video_id: str) -> None:
-        """Remove a video from the library and vector store.
-
-        Args:
-            video_id: YouTube video ID.
+        """Remove a video from the library and wiki.
 
         Raises:
             VideoNotFoundError: If the video is not in the library.
@@ -146,45 +162,143 @@ class McpTubeService:
             raise VideoNotFoundError(f"Video not found: {video_id}")
         self._repo.delete(video_id)
 
-        if self._vectorstore:
-            self._vectorstore.delete_video(video_id)
+        # Clean wiki references
+        if self._wiki:
+            self._wiki.remove_video(video_id)
 
         logger.info("Video removed: %s", video_id)
 
-    def search(
+    # --- Wiki operations ---
+
+    def wiki_search(self, query: str, limit: int = 10) -> list[WikiPageBase]:
+        """Search wiki pages via FTS5.
+
+        Args:
+            query: Search query.
+            limit: Maximum results.
+
+        Returns:
+            List of matching wiki pages.
+
+        Raises:
+            RuntimeError: If wiki engine is not configured.
+        """
+        if not self._wiki:
+            raise RuntimeError("Wiki search requires a wiki engine.")
+        return self._wiki.search(query, limit=limit)
+
+    def wiki_ask(self, question: str) -> str:
+        """Ask a question — agentic hybrid retrieval over wiki.
+
+        Args:
+            question: User's question.
+
+        Returns:
+            Answer string.
+
+        Raises:
+            RuntimeError: If wiki engine is not configured.
+        """
+        if not self._wiki:
+            raise RuntimeError("Wiki Q&A requires a wiki engine.")
+        return self._wiki.ask(question)
+
+    def wiki_list(
         self,
-        query: str,
-        video_id: str | None = None,
-        tags: list[str] | None = None,
-        limit: int = 10,
-    ) -> list[SearchResult]:
-        """Semantic search across indexed transcripts.
+        page_type: WikiPageType | None = None,
+        tag: str | None = None,
+    ) -> list[WikiPageBase]:
+        """List wiki pages with optional filtering.
+
+        Args:
+            page_type: Filter by page type.
+            tag: Filter by tag.
+
+        Returns:
+            List of wiki pages.
+
+        Raises:
+            RuntimeError: If wiki engine is not configured.
+        """
+        if not self._wiki:
+            raise RuntimeError("Wiki requires a wiki engine.")
+        return self._wiki.list_pages(page_type=page_type, tag=tag)
+
+    def wiki_show(self, slug: str) -> WikiPageBase | None:
+        """Get a specific wiki page by slug.
+
+        Args:
+            slug: Page slug identifier.
+
+        Returns:
+            Wiki page or None.
+
+        Raises:
+            RuntimeError: If wiki engine is not configured.
+        """
+        if not self._wiki:
+            raise RuntimeError("Wiki requires a wiki engine.")
+        return self._wiki.get_page(slug)
+
+    def wiki_toc(self) -> str:
+        """Get the wiki table of contents.
+
+        Returns:
+            Formatted TOC string.
+
+        Raises:
+            RuntimeError: If wiki engine is not configured.
+        """
+        if not self._wiki:
+            raise RuntimeError("Wiki requires a wiki engine.")
+        return self._wiki.get_toc()
+
+    def wiki_history(self, slug: str) -> list[WikiPageBase]:
+        """Get version history for a wiki page.
+
+        Args:
+            slug: Page slug identifier.
+
+        Returns:
+            List of previous versions.
+
+        Raises:
+            RuntimeError: If wiki engine is not configured.
+        """
+        if not self._wiki:
+            raise RuntimeError("Wiki requires a wiki engine.")
+        return self._wiki.get_page_history(slug)
+
+    # --- Search (backward compatible — now uses wiki) ---
+
+    def search(self, query: str, video_id: str | None = None, limit: int = 10) -> list[WikiPageBase]:
+        """Search across the knowledge base.
+
+        Uses wiki FTS5 search. For video-scoped search, falls back
+        to transcript text search.
 
         Args:
             query: Natural language search query.
             video_id: If provided, scope search to a single video.
-            tags: If provided, filter to videos with any of these tags.
             limit: Maximum number of results.
 
         Returns:
-            List of SearchResult ordered by relevance.
-
-        Raises:
-            RuntimeError: If no vector store is configured.
+            List of matching wiki pages.
         """
-        if not self._vectorstore:
-            raise RuntimeError("Semantic search requires a vector store.")
-        return self._vectorstore.search(query, video_id=video_id, tags=tags, limit=limit)
+        if not self._wiki:
+            raise RuntimeError("Search requires a wiki engine.")
+
+        if video_id:
+            # Scoped search — get the video page and search its content
+            page = self._wiki.get_page(f"video-{video_id}")
+            return [page] if page else []
+
+        return self._wiki.search(query, limit=limit)
+
+    # --- Frames ---
 
     def get_frame(self, video_id: str, timestamp: float) -> Path:
         """Extract a frame at a specific timestamp.
-
-        Args:
-            video_id: YouTube video ID.
-            timestamp: Time in seconds.
-
-        Returns:
-            Path to the extracted JPEG frame.
 
         Raises:
             VideoNotFoundError: If the video is not in the library.
@@ -197,51 +311,52 @@ class McpTubeService:
     def get_frame_by_query(self, video_id: str, query: str) -> dict:
         """Search transcript and extract a frame at the best matching moment.
 
-        Args:
-            video_id: YouTube video ID.
-            query: Natural language description of the moment to capture.
-
-        Returns:
-            Dict with 'path' (Path to frame), 'start', 'end', 'text' of matched segment.
+        Uses wiki search to find the relevant moment, then extracts the frame.
 
         Raises:
             VideoNotFoundError: If the video is not in the library.
-            RuntimeError: If no vector store is configured.
             FrameExtractionError: If frame extraction fails.
         """
         if not self._repo.exists(video_id):
             raise VideoNotFoundError(f"Video not found: {video_id}")
-        if not self._vectorstore:
-            raise RuntimeError("Frame-by-query requires a vector store.")
 
-        results = self._vectorstore.search(query, video_id=video_id, limit=1)
-        if not results:
+        # Get full video with transcript to find best timestamp
+        video = self.get_info(video_id)
+        if not video.transcript:
+            raise RuntimeError(f"No transcript available for: {video_id}")
+
+        # Simple keyword match over transcript segments
+        query_lower = query.lower()
+        best_seg = None
+        best_score = -1
+
+        for seg in video.transcript:
+            text_lower = seg.text.lower()
+            score = sum(1 for word in query_lower.split() if word in text_lower)
+            if score > best_score:
+                best_score = score
+                best_seg = seg
+
+        if best_seg is None:
             raise VideoNotFoundError(f"No transcript match for query: {query}")
 
-        best = results[0]
-        frame_path = self._frame_extractor.extract_frame(video_id, best.start)
-
+        frame_path = self._frame_extractor.extract_frame(video_id, best_seg.start)
         return {
             "path": frame_path,
-            "start": best.start,
-            "end": best.end,
-            "text": best.text,
-            "score": best.score,
+            "start": best_seg.start,
+            "end": best_seg.end,
+            "text": best_seg.text,
+            "score": best_score,
         }
-    
+
+    # --- Classification ---
+
     def classify_video(self, video_id: str) -> list[str]:
         """Classify or re-classify a video using LLM.
-
-        Args:
-            video_id: YouTube video ID.
-
-        Returns:
-            List of classification tags.
 
         Raises:
             VideoNotFoundError: If the video is not in the library.
             LLMError: If classification fails.
-            RuntimeError: If no LLM client is configured.
         """
         video = self.get_info(video_id)
         if not self._llm or not self._llm.available:
@@ -250,19 +365,13 @@ class McpTubeService:
         video.tags = tags
         self._repo.save(video)
         return tags
-    
+
+    # --- Reports ---
+
     def generate_report(
         self, video_id: str, query: str | None = None, fmt: str = "markdown"
     ) -> tuple[Report, str]:
         """Generate an illustrated report for a single video.
-
-        Args:
-            video_id: YouTube video ID.
-            query: Optional focus query to guide the report.
-            fmt: Output format — "markdown" or "html".
-
-        Returns:
-            Tuple of (Report object, rendered string).
 
         Raises:
             VideoNotFoundError: If video not in library.
@@ -284,30 +393,44 @@ class McpTubeService:
     ) -> tuple[Report, str]:
         """Generate an illustrated report across matching library videos.
 
-        Args:
-            query: Search query to find relevant videos.
-            tags: Optional tag filter.
-            fmt: Output format — "markdown" or "html".
-
-        Returns:
-            Tuple of (Report object, rendered string).
-
         Raises:
-            RuntimeError: If no LLM or vector store configured.
+            RuntimeError: If no LLM or wiki configured.
         """
         if not self._report_builder:
             raise RuntimeError("Report generation requires an LLM. Set an API key.")
-        if not self._vectorstore:
-            raise RuntimeError("Query-based reports require a vector store.")
+        if not self._wiki:
+            raise RuntimeError("Query-based reports require a wiki engine.")
 
-        results = self._vectorstore.search(query, tags=tags, limit=20)
-        if not results:
+        # Find relevant videos via wiki search
+        pages = self._wiki.search(query, limit=20)
+        video_ids = []
+        for page in pages:
+            from mcptube.wiki.models import VideoPage
+            if isinstance(page, VideoPage):
+                video_ids.append(page.video_id)
+            elif hasattr(page, "contributions"):
+                for c in page.contributions:
+                    if c.video_id not in video_ids:
+                        video_ids.append(c.video_id)
+            elif hasattr(page, "video_references"):
+                for r in page.video_references:
+                    if r.video_id not in video_ids:
+                        video_ids.append(r.video_id)
+
+        from mcptube.wiki.models import VideoPage 
+
+        # Collect key frames from wiki VideoPages
+        wiki_frames = {}
+        for vid in video_ids:
+            page = self._wiki.get_page(f"video-{vid}")
+            if isinstance(page, VideoPage) and page.key_frames:
+                wiki_frames[vid] = page.key_frames
+
+
+        if not video_ids:
             raise VideoNotFoundError(f"No matching content for: {query}")
 
-        # Collect unique video IDs from search results
-        video_ids = list(dict.fromkeys(r.video_id for r in results))
         videos = [self.get_info(vid) for vid in video_ids]
-
         report = self._report_builder.generate_multi(videos, query)
         rendered = (
             self._report_builder.to_html(report)
@@ -316,14 +439,10 @@ class McpTubeService:
         )
         return report, rendered
 
+    # --- Discovery ---
+
     def discover_videos(self, topic: str) -> DiscoveryResult:
         """Search YouTube for videos on a topic, filter, and cluster.
-
-        Args:
-            topic: Topic to search for.
-
-        Returns:
-            DiscoveryResult with clustered videos.
 
         Raises:
             RuntimeError: If no LLM configured.
@@ -332,16 +451,12 @@ class McpTubeService:
             raise RuntimeError("Discovery requires an LLM. Set an API key.")
         return self._discovery.discover(topic)
 
-    def synthesize(self, video_ids: list[str], topic: str, fmt: str = "markdown") -> tuple[Report, str]:
-        """Cross-reference themes across multiple videos with illustrated output.
+    # --- Synthesis ---
 
-        Args:
-            video_ids: List of YouTube video IDs to synthesize.
-            topic: Focus topic for synthesis.
-            fmt: Output format — "markdown" or "html".
-
-        Returns:
-            Tuple of (Report object, rendered string).
+    def synthesize(
+        self, video_ids: list[str], topic: str, fmt: str = "markdown"
+    ) -> tuple[Report, str]:
+        """Cross-reference themes across multiple videos.
 
         Raises:
             VideoNotFoundError: If any video not found.
@@ -358,15 +473,10 @@ class McpTubeService:
         )
         return report, rendered
 
+    # --- Q&A ---
+
     def ask_video(self, video_id: str, question: str) -> str:
         """Ask a question about a single video.
-
-        Args:
-            video_id: YouTube video ID.
-            question: User's question.
-
-        Returns:
-            Answer string.
 
         Raises:
             VideoNotFoundError: If video not in library.
@@ -386,13 +496,6 @@ class McpTubeService:
     def ask_videos(self, video_ids: list[str], question: str) -> str:
         """Ask a question across multiple videos.
 
-        Args:
-            video_ids: List of YouTube video IDs.
-            question: User's question.
-
-        Returns:
-            Answer string.
-
         Raises:
             VideoNotFoundError: If any video not found.
             RuntimeError: If no LLM configured.
@@ -410,33 +513,18 @@ class McpTubeService:
             })
         return self._llm.answer_question(question, transcripts)
 
-    @staticmethod
-    def _format_transcript(video) -> str:
-        """Format transcript segments with timestamps."""
-        lines = []
-        for seg in video.transcript:
-            mins, secs = divmod(int(seg.start), 60)
-            lines.append(f"[{mins:02d}:{secs:02d}] {seg.text}")
-        return "\n".join(lines)
-
+    # --- Resolution ---
 
     def resolve_video(self, query: str) -> Video:
         """Smart video resolver — tiered resolution strategy.
 
         Tier 1: Exact video ID match
-        Tier 2: Numeric index from list (most recent first)
+        Tier 2: Numeric index from list
         Tier 3: Exact case-insensitive substring match on title/channel
-        Tier 4: LLM resolution (when BYOK key available) — future
-
-        Args:
-            query: Video ID, numeric index, or search text.
-
-        Returns:
-            Resolved Video.
 
         Raises:
             VideoNotFoundError: If no video can be resolved.
-            AmbiguousVideoError: If multiple videos match and no LLM to disambiguate.
+            AmbiguousVideoError: If multiple videos match.
         """
         # Tier 1: Exact video ID
         video = self._repo.get(query)
@@ -446,14 +534,14 @@ class McpTubeService:
         # Tier 2: Numeric index
         if query.isdigit():
             videos = self._repo.list_all()
-            idx = int(query) - 1  # 1-based for humans
+            idx = int(query) - 1
             if 0 <= idx < len(videos):
                 return self._repo.get(videos[idx].video_id)
             raise VideoNotFoundError(
                 f"Index {query} out of range. Library has {len(videos)} video(s)."
             )
 
-        # Tier 3: Exact substring match (case-insensitive)
+        # Tier 3: Substring match
         videos = self._repo.list_all()
         q = query.lower()
         matches = [v for v in videos if q in v.title.lower() or q in v.channel.lower()]
@@ -466,7 +554,13 @@ class McpTubeService:
                 + "\n".join(f"  {i+1}. {v.title}" for i, v in enumerate(matches))
             )
 
-        # Tier 4: LLM resolution — placeholder for BYOK integration
-        # TODO: When LiteLLM is wired, attempt LLM-based matching here
-
         raise VideoNotFoundError(f"No video matching: {query}")
+
+    @staticmethod
+    def _format_transcript(video) -> str:
+        """Format transcript segments with timestamps."""
+        lines = []
+        for seg in video.transcript:
+            mins, secs = divmod(int(seg.start), 60)
+            lines.append(f"[{mins:02d}:{secs:02d}] {seg.text}")
+        return "\n".join(lines)

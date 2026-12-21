@@ -1,12 +1,251 @@
-# 🎬 mcptube
+# 🎬 mcptube-vision
 
-**Convert any YouTube video into an AI-queryable MCP server.**
+**YouTube video knowledge engine — transcripts, vision, and persistent wiki.**
 
 [![PyPI](https://img.shields.io/pypi/v/mcptube)](https://pypi.org/project/mcptube/)
 [![Python](https://img.shields.io/pypi/pyversions/mcptube)](https://pypi.org/project/mcptube/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-mcptube extracts metadata, transcripts, and frames from YouTube videos, indexes them for semantic search, and exposes everything as both a CLI tool and an MCP (Model Context Protocol) server. Ask questions, generate reports, discover new videos, and synthesize themes — all from your terminal or AI assistant.
+mcptube-vision transforms YouTube videos into a persistent, structured knowledge base using both transcripts and visual frame analysis. Built on the [Karpathy LLM Wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f) pattern: knowledge compounds with every video you add.
+
+> **Evolved from [mcptube](https://pypi.org/project/mcptube/) v0.1** — mcptube-vision replaces semantic chunk search with a persistent wiki that gets smarter with every video ingested.
+
+---
+
+## 🧠 How It Works
+
+Traditional video tools re-discover knowledge from scratch on every query. mcptube-vision is different:
+
+```
+           mcptube v0.1                    mcptube-vision
+    ┌─────────────────────┐         ┌─────────────────────────┐
+    │ Query → vector search│         │ Video ingested → LLM     │
+    │ → raw chunks → LLM  │         │ extracts knowledge →     │
+    │ → answer (from scratch│        │ wiki pages created →     │
+    │   every time)        │         │ cross-references built   │
+    └─────────────────────┘         │                         │
+                                    │ Query → FTS5 + agent    │
+                                    │ → reasons over compiled  │
+                                    │   knowledge → answer     │
+                                    └─────────────────────────┘
+```
+
+| | v0.1 (Video Search Engine) | vision (Video Knowledge Engine) |
+|---|---|---|
+| **On ingest** | Chunk transcript, embed in vector DB | LLM watches + reads, writes wiki pages |
+| **On query** | Find similar chunks | Agent reasons over compiled knowledge |
+| **Frames** | Timestamp or keyword extraction | Scene-change detection + vision model |
+| **Cross-video** | Re-search all chunks each time | Connections already in the wiki |
+| **Over time** | Library of isolated videos | Compounding knowledge base |
+
+---
+
+## 🏗️ Technical Architecture
+
+mcptube-vision is built around a core insight: **video knowledge should compound, not be re-discovered**. Every architectural decision flows from this principle.
+
+### System Overview
+
+```mermaid
+flowchart TD
+    YT[YouTube URL] --> EXT[YouTubeExtractor\ntranscript + metadata]
+    EXT --> FRAMES[SceneFrameExtractor\nffmpeg scene-change detection]
+    FRAMES --> VISION[VisionDescriber\nLLM vision model]
+    VISION --> WIKI_EXT[WikiExtractor\nLLM knowledge extraction]
+    EXT --> WIKI_EXT
+    WIKI_EXT --> WIKI_ENG[WikiEngine\nmerge + update]
+    WIKI_ENG --> FILE[FileWikiRepository\nJSON pages on disk]
+    WIKI_ENG --> FTS[SQLite FTS5\nsearch index]
+    FILE --> AGENT[Ask Agent\nFTS5 → LLM reasoning]
+    FTS --> AGENT
+    FILE --> CLI[CLI / MCP Server]
+    FTS --> CLI
+
+    subgraph Ingestion Pipeline
+        EXT
+        FRAMES
+        VISION
+        WIKI_EXT
+    end
+
+    subgraph Knowledge Store
+        WIKI_ENG
+        FILE
+        FTS
+    end
+
+    subgraph Retrieval
+        AGENT
+    end
+```
+The system overview shows three distinct subsystems connected by a unidirectional data flow. The **Ingestion Pipeline** (left) transforms a raw YouTube URL into structured knowledge through four stages: transcript extraction, scene-change frame detection, vision-model description, and LLM-powered knowledge extraction. Each stage enriches the signal — raw video becomes text, text becomes typed knowledge objects.
+
+The **Knowledge Store** (center) is the persistent layer. The WikiEngine applies merge semantics — deciding whether to create new pages or append to existing ones — then writes JSON files to disk and updates the FTS5 search index in parallel. These two stores serve different access patterns: files for full-page reads and exports, FTS5 for sub-millisecond keyword retrieval.
+
+The **Retrieval** layer (right) combines both stores. The Ask Agent first narrows via FTS5, then loads full pages from disk, and finally reasons over candidates with structural awareness from the wiki TOC. The CLI and MCP Server sit alongside as thin presentation layers — they never contain business logic.
+
+
+---
+
+### Ingestion Flow
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant CLI
+    participant YouTubeExtractor
+    participant SceneFrameExtractor
+    participant VisionDescriber
+    participant WikiExtractor
+    participant WikiEngine
+    participant FileRepo
+    participant FTS5
+
+    User->>CLI: mcptube add <url>
+    CLI->>YouTubeExtractor: fetch transcript + metadata
+    YouTubeExtractor-->>CLI: segments, duration, channel
+
+    CLI->>SceneFrameExtractor: extract scene frames (ffmpeg)
+    SceneFrameExtractor-->>CLI: frame images (scene_000x.jpg)
+
+    CLI->>VisionDescriber: describe frames (LLM vision)
+    VisionDescriber-->>CLI: frame descriptions (prose)
+
+    CLI->>WikiExtractor: extract knowledge\n(transcript + frame descriptions)
+    WikiExtractor-->>CLI: entities, topics, concepts, video page
+
+    CLI->>WikiEngine: merge into wiki
+    WikiEngine->>FileRepo: write/update JSON pages\n(append entities, rewrite synthesis)
+    WikiEngine->>FTS5: update search index
+    FileRepo-->>WikiEngine: ✅
+    FTS5-->>WikiEngine: ✅
+    WikiEngine-->>CLI: wiki processed
+    CLI-->>User: ✅ Added + Wiki: full_analysis
+```
+
+The ingestion flow is a **write-once pipeline** — LLM-heavy at ingest time, but never repeated for the same video. This is the key cost tradeoff: invest tokens upfront to build compiled knowledge, so retrieval is cheap.
+
+The sequence shows two critical branching points. First, after transcript extraction, the pipeline forks into vision processing (scene frames → LLM vision descriptions) and feeds both streams into the WikiExtractor. This dual-signal approach means the LLM sees both what was *said* and what was *shown* — critical for content like coding tutorials or slide-based lectures where the transcript alone misses visual information.
+
+Second, the WikiEngine merge step is where knowledge compounding happens. Rather than blindly writing new pages, it checks for existing entities, topics, and concepts — appending new video contributions to existing pages and rewriting synthesis summaries. This is why ingesting video #10 makes the wiki smarter about videos #1–9 too: shared concepts get richer synthesis with each new source.
+
+The final FTS5 index update runs synchronously after the file write, ensuring search consistency. There is no eventual-consistency window — once `add_video` returns, all new knowledge is immediately searchable.
+
+---
+
+### Retrieval Flow
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant CLI
+    participant FTS5
+    participant FileRepo
+    participant Agent
+
+    User->>CLI: mcptube ask "What is RLHF?"
+
+    CLI->>FTS5: keyword search (sanitized query)
+    FTS5-->>CLI: candidate page slugs (ranked)
+
+    CLI->>FileRepo: load candidate pages (JSON)
+    FileRepo-->>CLI: wiki pages (entities, topics, concepts)
+
+    CLI->>FileRepo: load wiki TOC
+    FileRepo-->>CLI: table of contents (all page titles + types)
+
+    CLI->>Agent: candidates + TOC + question
+    Agent-->>CLI: reasoned answer with source citations
+
+    CLI-->>User: answer + (source-slug) citations
+```
+
+The retrieval flow is deliberately **two-stage** to balance cost and intelligence. The first stage — FTS5 keyword search — runs entirely locally with zero LLM tokens, narrowing thousands of wiki pages to a ranked handful in milliseconds. Query sanitization strips special characters (e.g. `?`, `!`) that would break FTS5 syntax, ensuring robustness for natural-language questions.
+
+The second stage loads two types of context for the agent: the **candidate pages** (full detail — summaries, contributions, entity references) and the **wiki TOC** (a compact structural map of all knowledge). The TOC is critical — it gives the agent awareness of what it *doesn't* know. Without it, the agent would hallucinate answers from weak matches. With it, the agent can reason: "The wiki has pages on RLHF and scaling laws, but nothing on quantum computing — so I should say I don't have that information."
+
+In CLI mode (BYOK), the agent is an LLM call that synthesizes the final answer with source citations. In MCP server mode (passthrough), this stage returns the raw candidates and TOC to the client — letting the client's own model (Copilot, Claude, Gemini) do the reasoning. This dual-mode design means the server never requires an API key when used via MCP.
+
+---
+
+### Subsystem Breakdown
+
+#### 1. Ingestion Pipeline
+
+**YouTubeExtractor** pulls transcript segments via `youtube-transcript-api` and video metadata via `yt-dlp`. Transcripts are chunked by natural segment boundaries, not fixed token windows — preserving semantic coherence.
+
+**SceneFrameExtractor** uses ffmpeg's perceptual scene-change filter (`select='gt(scene,{threshold})'`) rather than fixed-interval sampling. This is deliberate: fixed intervals waste tokens on static frames (slides held for 30s), while scene-change detection captures *transitions* — the moments of highest information density. The threshold (default `0.4`) is configurable.
+
+**VisionDescriber** sends detected frames to a vision-capable LLM (GPT-4o, Claude, Gemini — auto-detected via API key priority). Frame descriptions are plain prose, not structured JSON, to maximise the LLM's descriptive latitude.
+
+**Why this matters:** A transcript of a coding tutorial misses the code on screen. Scene-change vision capture recovers that signal without the token cost of dense fixed-interval sampling.
+
+---
+
+#### 2. WikiEngine — The Novel Core ⭐
+
+Inspired by the [Karpathy LLM Wiki pattern](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f), this is the most architecturally distinctive component.
+
+**WikiExtractor** takes the combined transcript + frame descriptions and prompts an LLM to extract four typed knowledge objects:
+
+| Type | Semantics | Update Policy |
+|------|-----------|---------------|
+| `video` | Immutable per-video summary + timestamps | Write-once |
+| `entity` | People, tools, companies | Append-only — new references added, never overwritten |
+| `topic` | Broad themes (e.g. "Scaling Laws") | Synthesis rewritten; per-video contributions immutable |
+| `concept` | Specific ideas (e.g. "RLHF") | Synthesis rewritten; per-video contributions immutable |
+
+**WikiEngine** handles merge semantics — when a new video references an existing entity or concept, it integrates the new evidence without destroying prior contributions. This is a **CRDT-like append model** for knowledge, not a vector store replacement index.
+
+**Why this matters:** Vector stores are retrieval indexes — they don't synthesize. Two videos about "attention mechanisms" produce two isolated chunks. The WikiEngine merges them into a single `concept-attention-mechanisms` page with a synthesis that evolves as evidence accumulates. Knowledge compounds.
+
+Version history is maintained for all non-immutable pages — every synthesis rewrite is snapshotted, enabling full auditability.
+
+---
+
+#### 3. Storage Layer
+
+**FileWikiRepository** stores wiki pages as JSON on disk, one file per page. Chosen over a document DB deliberately:
+- Human-readable and git-diffable
+- Trivially exportable to markdown/HTML
+- Schema evolution without migrations
+
+**SQLite FTS5** maintains a parallel search index over page titles, tags, and content. Chosen over a vector store because:
+- Zero embedding cost at query time
+- Deterministic, auditable results
+- Sub-millisecond latency at thousands of pages
+
+**Why not ChromaDB/Pinecone?** At wiki scale, BM25-style keyword search over *compiled knowledge pages* outperforms semantic similarity over *raw chunks* — the wiki pages are already semantically rich by construction.
+
+---
+
+#### 4. Hybrid Retrieval Agent ⭐
+
+The `ask` command uses a deliberate two-stage pattern:
+
+1. **FTS5 keyword search** — narrows the full wiki to a small candidate set (milliseconds, zero LLM cost)
+2. **LLM agent** — receives candidates + the wiki table of contents, reasons about relevance, synthesizes a grounded answer with source citations
+
+**Why this matters over RAG:** Standard RAG retrieves chunks and generates. The agent here retrieves *compiled knowledge pages* and *reasons*. The wiki TOC gives the agent structural awareness of what knowledge exists — enabling it to correctly say "I don't have information about X" rather than hallucinating from weak chunk matches.
+
+---
+
+#### 5. MCP Server
+
+Exposes all subsystems as tools consumable by any MCP-compatible client. Report and synthesis tools use a **passthrough pattern** — returning structured data for the client's own LLM to analyse, rather than making a second LLM call server-side. This avoids double-billing and lets the client model apply its own reasoning style.
+
+---
+
+### Key Design Decisions
+
+| Decision | Alternative Considered | Reason |
+|----------|----------------------|--------|
+| Scene-change frame extraction | Fixed-interval sampling | Higher signal/token ratio |
+| Wiki knowledge model | Vector store chunks | Knowledge compounds; no re-discovery per query |
+| FTS5 retrieval | Embedding similarity | Compiled wiki pages are already semantic |
+| File-based wiki storage | SQLite/document DB | Human-readable, git-diffable, zero migrations |
+| Append-only entity updates | Full rewrite | Source attribution preserved; full auditability |
+| Passthrough MCP reports | Server-side LLM | Avoids double-billing; client model reasons |
 
 ---
 
@@ -15,21 +254,20 @@ mcptube extracts metadata, transcripts, and frames from YouTube videos, indexes 
 | Feature | CLI | MCP Server |
 |---------|:---:|:----------:|
 | Add/remove YouTube videos | ✅ | ✅ |
-| List library with tags | ✅ | ✅ |
-| Full video details + transcript | ✅ | ✅ |
-| Semantic search (single/cross-video) | ✅ | ✅ |
-| Frame extraction by timestamp | ✅ | ✅ |
-| Frame extraction by query | ✅ | ✅ |
-| Ask questions about videos | ✅ (BYOK) | ✅ (passthrough) |
-| LLM classification/tagging | ✅ (BYOK) | ✅ (passthrough) |
-| Illustrated reports (single video) | ✅ (BYOK) | ✅ (passthrough) |
-| Cross-video reports | ✅ (BYOK) | ✅ (passthrough) |
+| Wiki knowledge base (auto-built) | ✅ | ✅ |
+| Scene-change frame extraction + vision analysis | ✅ | ✅ |
+| Full-text wiki search (FTS5) | ✅ | ✅ |
+| Agentic Q&A over wiki | ✅ | ✅ |
+| Browse wiki pages (entities, topics, concepts) | ✅ | ✅ |
+| Wiki version history | ✅ | ✅ |
+| Wiki export (markdown, HTML) | ✅ | — |
+| Illustrated reports (single & cross-video) | ✅ (BYOK) | ✅ (passthrough) |
 | YouTube discovery + clustering | ✅ (BYOK) | ✅ |
 | Cross-video synthesis | ✅ (BYOK) | ✅ (passthrough) |
-| Smart video resolver (ID/index/text) | ✅ | — |
+| Text-only processing mode | ✅ | ✅ |
 
 **BYOK** = Bring Your Own Key (Anthropic, OpenAI, or Google)
-**Passthrough** = The MCP client's own LLM does the analysis — zero API key required on the server
+**Passthrough** = The MCP client's own LLM does the analysis
 
 ---
 
@@ -37,18 +275,16 @@ mcptube extracts metadata, transcripts, and frames from YouTube videos, indexes 
 
 ### Prerequisites
 
-- **Python 3.12 or 3.13** (ChromaDB is not yet compatible with Python 3.14)
+- **Python 3.12 or 3.13**
 - **ffmpeg** — required for frame extraction ([install guide](https://ffmpeg.org/download.html))
 
-### Recommended: pipx (CLI + MCP server)
+### Recommended: pipx
 
 ```bash
 pipx install mcptube --python python3.12
 ```
 
-This installs `mcptube` globally and makes it available to all MCP clients without activating a virtual environment.
-
-### Alternative: pip (virtual environment)
+### Alternative: pip
 
 ```bash
 python3.12 -m venv venv
@@ -56,203 +292,250 @@ source venv/bin/activate
 pip install mcptube
 ```
 
-> ⚠️ **macOS/Homebrew users**: Global `pip install` will fail with "externally-managed-environment". Use `pipx` or a virtual environment instead.
-
 ### Verify installation
 
 ```bash
 mcptube --help
 ```
 
+### Docker (server mode)
+
+The repository includes a `Dockerfile`, `docker-compose.yaml`, and a `setup-mcptube.sh` helper. The image builds this fork from source using `uv` and bundles Python 3.12, ffmpeg, and yt-dlp.
+
+```bash
+cp .env.example .env    # optional: add your BYOK LLM API keys
+./setup-mcptube.sh
+```
+
+Or run Docker Compose directly (use a fresh build to get the latest `yt-dlp`):
+
+```bash
+docker compose build --pull --no-cache && docker compose up -d
+```
+
+The MCP server is exposed at `http://127.0.0.1:9093/mcp` and library data is persisted in the `mcptube-data` volume. Configure your MCP client with that URL (see [MCP Client Setup](#-mcp-client-setup)).
+
+- The port is bound to `127.0.0.1` because the server has no authentication. Change it in `docker-compose.yaml` if you need LAN access.
+- `yt-dlp` is installed as a dependency at image build time and does not update automatically. Rebuild without cache to always pick up the latest version:
+
+```bash
+docker compose build --pull --no-cache && docker compose up -d
+```
+
+### Published image and CI
+
+The GitHub Actions workflow `.github/workflows/docker-publish.yml` builds and publishes the image to GHCR (`ghcr.io/<owner>/<repo>:latest`, plus the Git tag name on tag pushes):
+
+- **On tag push**: always builds and publishes the image.
+- **Monthly** (first day of the month at 06:00 UTC): checks the latest `yt-dlp` version on PyPI and builds only if it differs from the `YTDLP_VERSION` repository variable.
+- **Manual**: can be triggered with `workflow_dispatch`.
+
+Requirements in the repository settings:
+
+- Variable `YTDLP_VERSION` (Settings → Secrets and variables → Actions → Variables) stores the last built `yt-dlp` version. The workflow updates it after each successful build.
+
+The image is pulled from GHCR with `docker pull ghcr.io/<owner>/<repo>:latest`. Packages are private by default; set the package visibility to public if you want anonymous pulls.
+
 ---
 
 ## 🚀 Quick Start
 
 ```bash
-# 1. Add a YouTube video
+# 1. Add a video (builds wiki automatically)
 mcptube add "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
 
-# 2. List your library
-mcptube list
+# 2. Add with text-only processing (cheaper, faster)
+mcptube add "https://www.youtube.com/watch?v=abc123" --text-only
 
-# 3. Search the transcript
+# 3. Browse the wiki
+mcptube wiki list
+mcptube wiki show "video-dQw4w9WgXcQ"
+
+# 4. Search the knowledge base
 mcptube search "main topic"
 
-# 4. Extract a frame at 30 seconds
-mcptube frame 1 30
+# 5. Ask a question (agentic retrieval over wiki)
+mcptube ask "What are the key ideas discussed?"
 
-# 5. Ask a question about it
-mcptube ask "What is this video about?" -v 1
+# 6. View the table of contents
+mcptube wiki toc
 ```
 
-> 💡 **Always wrap multi-word arguments in double quotes** — e.g. `mcptube search "neural networks"`, not `mcptube search neural networks`.
+> 💡 **Always wrap multi-word arguments in double quotes.**
 
 ---
-
 ## 📖 CLI Reference
 
 ### Library Management
 
 | Command | Description | Example |
 |---------|-------------|---------|
-| `mcptube add "<url>"` | Ingest a YouTube video | `mcptube add "https://youtu.be/dQw4w9WgXcQ"` |
+| `mcptube add "<url>"` | Ingest video + build wiki (full analysis) | `mcptube add "https://youtu.be/dQw4w9WgXcQ"` |
+| `mcptube add "<url>" --text-only` | Ingest without vision processing | `mcptube add "https://youtu.be/abc" --text-only` |
 | `mcptube list` | List all videos with tags | `mcptube list` |
-| `mcptube info <query>` | Show full video details | `mcptube info 1` or `mcptube info "dQw4w9WgXcQ"` |
-| `mcptube remove <query>` | Remove a video | `mcptube remove 1` |
+| `mcptube info <query>` | Show full video details (transcript, chapters) | `mcptube info 1` |
+| `mcptube remove <query>` | Remove video + clean wiki references | `mcptube remove 1` |
 
-### Search & Frames
+> `<query>` can be a video index number, video ID, or partial title.
 
-| Command | Description | Example |
-|---------|-------------|---------|
-| `mcptube search "<query>"` | Semantic search across all videos | `mcptube search "machine learning"` |
-| `mcptube search "<query>" --video <id>` | Search within a specific video | `mcptube search "intro" --video 1` |
-| `mcptube frame <video> <timestamp>` | Extract frame at timestamp | `mcptube frame 1 30` |
-| `mcptube frame-query <video> "<query>"` | Extract frame by transcript match | `mcptube frame-query 1 "key moment"` |
+---
 
-### Ask Questions (BYOK)
+### Wiki Knowledge Base
 
 | Command | Description | Example |
 |---------|-------------|---------|
-| `mcptube ask "<question>" -v <video>` | Ask about a single video | `mcptube ask "What are the main points?" -v 1` |
-| `mcptube ask "<question>" -v <id1> -v <id2>` | Ask across multiple videos | `mcptube ask "What do they agree on?" -v 1 -v 2` |
+| `mcptube wiki list` | Browse all wiki pages | `mcptube wiki list` |
+| `mcptube wiki list --type <type>` | Filter by type: `video`, `entity`, `topic`, `concept` | `mcptube wiki list --type concept` |
+| `mcptube wiki list --tag <tag>` | Filter by tag | `mcptube wiki list --tag AI` |
+| `mcptube wiki show <slug>` | Read a specific wiki page in full | `mcptube wiki show "entity-openai"` |
+| `mcptube wiki search "<query>"` | Full-text search across all wiki pages | `mcptube wiki search "attention"` |
+| `mcptube wiki toc` | Table of contents (all pages, compact) | `mcptube wiki toc` |
+| `mcptube wiki history <slug>` | Version history for a wiki page | `mcptube wiki history "topic-ml"` |
+| `mcptube wiki export` | Export all pages as markdown (default) | `mcptube wiki export -o wiki_export/` |
+| `mcptube wiki export --format html` | Export all pages as single HTML file | `mcptube wiki export --format html -o wiki.html` |
+| `mcptube wiki export --page <slug>` | Export a single page | `mcptube wiki export --page "entity-openai" -o openai.md` |
+
+---
+
+### Search & Ask
+
+| Command | Description | Example |
+|---------|-------------|---------|
+| `mcptube search "<query>"` | Full-text search, returns page list | `mcptube search "transformers"` |
+| `mcptube ask "<question>"` | Agentic Q&A over wiki (BYOK) | `mcptube ask "What is self-attention?"` |
+
+---
+
+### Frames
+
+| Command | Description | Example |
+|---------|-------------|---------|
+| `mcptube frame <query> <timestamp>` | Extract frame at exact timestamp (seconds) | `mcptube frame 1 30.5` |
+| `mcptube frame-query <query> "<description>"` | Extract frame by transcript match | `mcptube frame-query 1 "when they show the diagram"` |
+
+---
 
 ### Analysis & Reports (BYOK)
 
 | Command | Description | Example |
 |---------|-------------|---------|
-| `mcptube classify <video>` | LLM classification/tagging | `mcptube classify 1` |
-| `mcptube report <video> [--focus] [--format] [-o]` | Single-video illustrated report | `mcptube report 1 --format html -o report.html` |
-| `mcptube report-query "<topic>" [--tag] [--format] [-o]` | Cross-video report | `mcptube report-query "AI trends" --format html -o report.html` |
-| `mcptube discover "<topic>"` | YouTube search + LLM clustering | `mcptube discover "prompt engineering"` |
-| `mcptube synthesize-cmd "<topic>" -v <id1> -v <id2>` | Cross-video synthesis | `mcptube synthesize-cmd "AI" -v abc123 -v xyz789 --format html -o synthesis.html` |
+| `mcptube classify <query>` | LLM classify + tag a video | `mcptube classify 1` |
+| `mcptube report <query>` | Generate illustrated report for one video | `mcptube report 1` |
+| `mcptube report <query> --focus "<topic>"` | Guide report with a focus query | `mcptube report 1 --focus "RLHF"` |
+| `mcptube report <query> --format html -o <file>` | Save report as HTML | `mcptube report 1 --format html -o report.html` |
+| `mcptube report-query "<topic>"` | Cross-video report on a topic | `mcptube report-query "scaling laws"` |
+| `mcptube report-query "<topic>" --tag <tag>` | Cross-video report filtered by tag | `mcptube report-query "AI" --tag research` |
+| `mcptube report-query "<topic>" -o <file>` | Save cross-video report | `mcptube report-query "AI" --format html -o report.html` |
+| `mcptube synthesize-cmd "<topic>" -v <id> -v <id>` | Cross-video theme synthesis | `mcptube synthesize-cmd "RLHF" -v id1 -v id2` |
+| `mcptube synthesize-cmd "<topic>" -v <id> --format html -o <file>` | Save synthesis as HTML | `mcptube synthesize-cmd "AI" -v id1 --format html -o out.html` |
+| `mcptube discover "<topic>"` | Search YouTube, cluster results (no ingest) | `mcptube discover "prompt engineering"` |
+
+---
 
 ### Server
 
-| Command | Description | Example |
-|---------|-------------|---------|
-| `mcptube serve` | Start MCP server (Streamable HTTP) | `mcptube serve` |
-| `mcptube serve --stdio` | Start MCP server (stdio transport) | `mcptube serve --stdio` |
-| `mcptube serve --host 0.0.0.0 --port 8080` | Custom host/port | `mcptube serve --host 0.0.0.0 --port 8080` |
+| Command | Description |
+|---------|-------------|
+| `mcptube serve` | Start MCP server over HTTP (default `127.0.0.1:9093`) |
+| `mcptube serve --stdio` | Start MCP server over stdio (for Claude Desktop) |
+| `mcptube serve --host <host> --port <port>` | Custom host/port |
+| `mcptube serve --reload` | Hot-reload mode for development |
 
-### Smart Video Resolver
-
-All commands that accept a `<video>` or `<query>` argument support the smart resolver:
-
-| Input | Resolution |
-|-------|-----------|
-| `dQw4w9WgXcQ` | Exact YouTube video ID |
-| `1` | Index number from `mcptube list` (1-based) |
-| `"prompting"` | Case-insensitive substring match on title or channel |
 
 ---
 
-## 🔌 MCP Server
+## 🧩 Wiki Page Types
 
-mcptube exposes **17 MCP tools** that any MCP-compatible AI assistant can use.
+When you ingest a video, mcptube-vision builds four types of wiki pages:
 
-### Transport Modes
+| Page Type | Created From | Update Policy |
+|-----------|-------------|---------------|
+| **Video** | Each ingested video | Write-once (immutable) |
+| **Entity** | People, companies, tools mentioned | Append-only (new references added) |
+| **Topic** | Broad themes (e.g., "Machine Learning") | Synthesis rewritten, per-video contributions immutable |
+| **Concept** | Specific ideas (e.g., "Scaling Laws") | Synthesis rewritten, per-video contributions immutable |
 
-| Mode | Command | Use Case |
-|------|---------|----------|
-| **Streamable HTTP** | `mcptube serve` | Claude Code, remote clients |
-| **stdio** | `mcptube serve --stdio` | VS Code Copilot, Claude Desktop, Cursor |
-
-### MCP Tools
-
-| Tool | Description | API Key Required |
-|------|-------------|:----------------:|
-| `add_video(url)` | Ingest a YouTube video | No |
-| `remove_video(video_id)` | Remove from library | No |
-| `list_videos()` | List all videos | No |
-| `get_info(video_id)` | Full details + transcript | No |
-| `search(query, video_id?, limit)` | Semantic search (single video) | No |
-| `search_library(query, tags?, limit)` | Semantic search (all videos) | No |
-| `get_frame(video_id, timestamp)` | Extract frame (returns image) | No |
-| `get_frame_by_query(video_id, query)` | Search + extract frame | No |
-| `get_frame_data(video_id, timestamp)` | Frame as base64 | No |
-| `ask_video(video_id, question)` | Ask about a video (passthrough) | No |
-| `ask_videos(video_ids, question)` | Ask across videos (passthrough) | No |
-| `classify_video(video_id)` | Get metadata for classification | No |
-| `save_tags(video_id, tags)` | Save classification tags | No |
-| `generate_report(video_id, query?)` | Report data (passthrough) | No |
-| `generate_report_from_query(query, tags?)` | Cross-video report data | No |
-| `discover_videos(topic)` | YouTube search results | No |
-| `synthesize(video_ids, topic)` | Cross-video synthesis data | No |
-
-> **Passthrough tools** return raw data (transcripts, metadata) for the connected AI to analyze. This means zero API key cost on the server — the client's own LLM does the work.
+**Principle:** Raw source content (what was said/shown in each video) is never modified. Only synthesis summaries evolve as new videos are added. Version history is maintained for all changes.
 
 ---
 
-## 🖥️ MCP Client Setup
+## 🔍 How Search Works (Hybrid Retrieval)
 
-### Claude Code (Streamable HTTP)
+mcptube-vision uses a two-step hybrid approach:
 
-1. Start the mcptube server:
-```bash
-mcptube serve
-```
+1. **SQLite FTS5** — keyword search narrows thousands of wiki pages to a handful of candidates (milliseconds, zero LLM cost)
+2. **LLM Agent** — reads candidates + wiki table of contents, reasons about relevance, synthesizes an answer
 
-2. In a separate terminal, add the MCP server to Claude Code:
-```bash
-claude mcp add --transport http mcptube http://127.0.0.1:9093/mcp
-```
+This gives you the speed of keyword search with the intelligence of an LLM agent.
 
-3. Start using it:
-```
-> Use mcptube to add this video: https://www.youtube.com/watch?v=dQw4w9WgXcQ
-> Search mcptube for "main topic"
-> Generate a report for the first video
-```
+---
 
-> 💡 Claude Code has terminal access, so it can also run CLI commands directly for better report quality.
+## 👁️ Vision Pipeline
 
-### VS Code Copilot (stdio)
+When you ingest a video without `--text-only`, mcptube-vision:
 
-1. Open MCP configuration (Cmd+Shift+P → "MCP: Open User Configuration") or create `.vscode/mcp.json` in your workspace:
+1. Extracts key frames using **ffmpeg scene-change detection** (`select='gt(scene,0.4)'`)
+2. Sends frames to a **vision-capable LLM** (GPT-4o, Claude, Gemini) for description
+3. Combines frame descriptions with transcript in the knowledge extraction pass
+
+This captures visual content (slides, code, diagrams, demos) that transcripts alone miss.
+
+---
+
+## 🔌 MCP Client Setup
+
+mcptube exposes 25+ MCP tools via two transports:
+
+| Transport | How it works | Used by |
+|-----------|-------------|---------|
+| **Streamable HTTP** (`/mcp`) | Client connects to a running mcptube server | VS Code, Claude Code, Cursor, Windsurf, Codex, Gemini CLI |
+| **stdio** | MCP client spawns `mcptube` as a child process | Claude Desktop |
+
+> ℹ️ The MCP server is currently available for **local use only**. You must run `mcptube serve` locally or let the client spawn it.
+
+---
+
+### VS Code + GitHub Copilot ✅ Tested
+
+Open `Cmd+Shift+P` → **MCP: Open User Configuration** and add:
 
 ```json
 {
   "servers": {
     "mcptube": {
-      "command": "mcptube",
-      "args": ["serve", "--stdio"]
+      "url": "http://127.0.0.1:9093/mcp"
     }
   }
 }
 ```
 
-2. Click the **Start** button next to the server entry.
+Then start the server in a terminal:
 
-3. Open Copilot Chat in **Agent Mode** and start using mcptube tools.
-
-> ⚠️ If you installed mcptube in a virtual environment (not via `pipx`), you'll need the full path to the executable. Find it with `which mcptube`.
-
-### Claude Desktop (stdio)
-
-1. Open the config file:
 ```bash
-open ~/Library/Application\ Support/Claude/claude_desktop_config.json
+mcptube serve
 ```
 
-2. Add the mcptube server:
-```json
-{
-  "mcpServers": {
-    "mcptube": {
-      "command": "/Users/<your-username>/.local/bin/mcptube",
-      "args": ["serve", "--stdio"]
-    }
-  }
-}
+---
+
+### Claude Code ✅ Tested
+
+```bash
+claude mcp add mcptube --transport http http://127.0.0.1:9093/mcp
 ```
 
-> 💡 Use the full path to `mcptube` (find it with `which mcptube`). If you used `pipx`, it's typically at `~/.local/bin/mcptube`.
+Then start the server in a separate terminal:
 
-3. Restart Claude Desktop. You should see a tools icon (🔨) in the chat input.
+```bash
+mcptube serve
+```
 
-### Cursor (stdio)
+---
 
-1. Open Cursor Settings → MCP Servers, or edit `.cursor/mcp.json`:
+### Claude Desktop
+
+Edit `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) or `%APPDATA%\Claude\claude_desktop_config.json` (Windows):
+
+**If installed via `pipx` (recommended):**
 
 ```json
 {
@@ -265,132 +548,181 @@ open ~/Library/Application\ Support/Claude/claude_desktop_config.json
 }
 ```
 
-2. Restart Cursor and use mcptube tools in Agent mode.
+**If installed in a virtual environment:**
+
+```json
+{
+  "mcpServers": {
+    "mcptube": {
+      "command": "/full/path/to/.venv/bin/mcptube",
+      "args": ["serve", "--stdio"]
+    }
+  }
+}
+```
+
+No separate server needed — Claude Desktop spawns the process automatically.
 
 ---
 
-## 🔑 API Keys (BYOK)
+### Cursor
 
-Some CLI features require an LLM API key. Set one of:
+Create or edit `~/.cursor/mcp.json` (global) or `.cursor/mcp.json` (project-scoped):
+
+```json
+{
+  "mcpServers": {
+    "mcptube": {
+      "url": "http://127.0.0.1:9093/mcp"
+    }
+  }
+}
+```
+
+Then start the server:
 
 ```bash
-export ANTHROPIC_API_KEY=sk-ant-...
-# or
-export OPENAI_API_KEY=sk-...
-# or
-export GOOGLE_API_KEY=AI...
+mcptube serve
 ```
 
-### What requires a key?
-
-| Feature | CLI | MCP |
-|---------|-----|-----|
-| Add video | No (auto-classifies if key set) | No |
-| Search / Frames | No | No |
-| Ask questions | ✅ Key required | No (passthrough) |
-| Classify | ✅ Key required | No (passthrough) |
-| Reports | ✅ Key required | No (passthrough) |
-| Discover | ✅ Key required | No (via yt-dlp) |
-| Synthesize | ✅ Key required | No (passthrough) |
-
-> **MCP passthrough** = The connected AI assistant (Claude, Copilot, etc.) analyzes the data using its own model. No API key needed on the mcptube server.
-
 ---
 
-## ⚖️ CLI (BYOK) vs MCP: When to Use Which
+### Windsurf
 
-| | CLI with BYOK | MCP Passthrough |
-|---|---|---|
-| **Speed** | Faster — direct API call | Slower — client processes raw data |
-| **Accuracy** | More deterministic — fine-tuned prompts per task | Depends on client LLM interpretation |
-| **Frame selection** | Guided by specialized prompts | Client may hallucinate timestamps |
-| **Context limits** | No limit (streams to LLM API) | May exceed client context window on long videos |
-| **Cost** | Uses your API key | Zero cost — uses client's own model |
-| **Output** | Markdown or HTML files | Inline in chat |
+Edit `~/.codeium/windsurf/mcp_config.json`:
 
-**Recommendation**: Use CLI commands for reports, synthesis, and discovery. Use MCP tools for quick queries, search, and frame extraction.
+```json
+{
+  "mcpServers": {
+    "mcptube": {
+      "serverUrl": "http://127.0.0.1:9093/mcp"
+    }
+  }
+}
+```
 
----
-
-## 🔄 Workflows
-
-### Discovery → Add → Synthesize
+Then start the server:
 
 ```bash
-# 1. Scout YouTube for relevant videos
-mcptube discover "transformer architecture"
-
-# 2. Add interesting videos to your library
-mcptube add "https://www.youtube.com/watch?v=..."
-mcptube add "https://www.youtube.com/watch?v=..."
-
-# 3. Synthesize themes across them
-mcptube synthesize-cmd "attention mechanisms" -v <id1> -v <id2> --format html -o synthesis.html
+mcptube serve
 ```
 
-> 📌 `discover` results are NOT in your library. You must `add` them before you can search, ask, or synthesize.
+---
 
-### Ask → Deep Dive → Report
+### OpenAI Codex
+
+Edit `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.mcptube]
+url = "http://127.0.0.1:9093/mcp"
+```
+
+Then start the server:
 
 ```bash
-# 1. Ask a quick question
-mcptube ask "What are the main arguments?" -v 1
-
-# 2. Search for specific moments
-mcptube search "key conclusion" --video 1
-
-# 3. Extract a frame at that moment
-mcptube frame 1 245
-
-# 4. Generate a full illustrated report
-mcptube report 1 --format html -o report.html
+mcptube serve
 ```
 
 ---
 
-## ⚙️ Environment Variables
+### Gemini CLI
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `MCPTUBE_DATA_DIR` | `~/.mcptube` | Root directory for all data (DB, frames, ChromaDB) |
-| `MCPTUBE_FRAMES_DIR` | `<data_dir>/frames` | Directory for cached extracted frames |
-| `MCPTUBE_HOST` | `127.0.0.1` | Server bind host |
-| `MCPTUBE_PORT` | `9093` | Server bind port |
-| `ANTHROPIC_API_KEY` | — | Anthropic API key (for CLI BYOK features) |
-| `OPENAI_API_KEY` | — | OpenAI API key (for CLI BYOK features) |
-| `GOOGLE_API_KEY` | — | Google API key (for CLI BYOK features) |
+Edit `~/.gemini/settings.json`:
 
----
-
-## 🏗️ Architecture
-
+```json
+{
+  "mcpServers": {
+    "mcptube": {
+      "httpUrl": "http://127.0.0.1:9093/mcp"
+    }
+  }
+}
 ```
-CLI (Typer)  ←──────┐
-                     ├── Service Layer (McpTubeService)
-MCP Server (FastMCP) ←─┘        │
-                           ┌────┴────┐
-                     Repository    VectorStore
-                     (SQLite)      (ChromaDB)
-                           │
-                     Ingestion Layer
-                     ├── YouTubeExtractor (yt-dlp)
-                     ├── FrameExtractor (yt-dlp + ffmpeg)
-                     ├── LLMClient (LiteLLM — CLI only)
-                     ├── ReportBuilder (CLI only)
-                     └── VideoDiscovery (CLI only)
+
+Then start the server:
+
+```bash
+mcptube serve
 ```
 
 ---
 
-## ⚠️ Known Issues & Limitations
+### Verify Connection
 
-- **Frame storage**: Frames are cached in `~/.mcptube/frames` (hidden directory). Override with `MCPTUBE_FRAMES_DIR`.
-- **Python 3.14**: ChromaDB is not yet compatible with Python 3.14. Use Python 3.12 or 3.13.
-- **Long transcripts**: Very long videos may exceed MCP client context limits in passthrough mode. CLI BYOK is recommended for long-form content.
-- **Multi-video frame accuracy**: Cross-video reports may occasionally select frames from the wrong video. CLI reports use stricter prompts for better accuracy.
-- **Claude Desktop**: Report generation may fail on context-heavy operations. Use shorter videos or CLI for reports.
-- **`get_frame_data`**: Returns base64-encoded frames that can exceed client token limits (50K+ characters). Prefer `get_frame` for inline display.
-- **Concurrent access**: Running CLI and MCP server simultaneously may cause SQLite conflicts.
+Once connected, ask your MCP client:
+
+> use mcptube. list all videos in my library
+
+It should call the `list_videos` tool and return results.
+
+
+### MCP Tools
+
+| Tool | Description |
+|------|-------------|
+| `add_video` | Ingest video + build wiki |
+| `list_videos` | List library |
+| `remove_video` | Remove video + clean wiki |
+| `wiki_list` | Browse wiki pages |
+| `wiki_show` | Read a wiki page |
+| `wiki_search` | Full-text search |
+| `wiki_toc` | Table of contents |
+| `wiki_ask` | Agentic Q&A |
+| `wiki_history` | Version history |
+| `get_frame` | Extract frame (inline image) |
+| `get_frame_by_query` | Frame by transcript match |
+| `classify_video` | Get metadata for classification |
+| `generate_report` | Get data for single-video report |
+| `generate_report_from_query` | Get data for cross-video report |
+| `synthesize` | Get data for theme synthesis |
+| `discover_videos` | Search YouTube |
+| `ask_video` | Single-video Q&A data |
+| `ask_videos` | Multi-video Q&A data |
+
+---
+
+## ⚙️ Configuration
+
+All settings can be overridden via environment variables prefixed with `MCPTUBE_`:
+
+| Setting | Default | Env Var |
+|---------|---------|---------|
+| Data directory | `~/.mcptube` | `MCPTUBE_DATA_DIR` |
+| Server host | `127.0.0.1` | `MCPTUBE_HOST` |
+| Server port | `9093` | `MCPTUBE_PORT` |
+| Default LLM model | `gpt-4o` | `MCPTUBE_DEFAULT_MODEL` |
+
+### BYOK API Keys
+
+Set one or more to enable LLM features:
+
+```bash
+export ANTHROPIC_API_KEY="sk-ant-..."
+export OPENAI_API_KEY="sk-..."
+export GOOGLE_API_KEY="AI..."
+```
+
+Auto-detection priority: Anthropic → OpenAI → Google.
+
+---
+
+## 📁 Data Layout
+
+```
+~/.mcptube/
+├── mcptube.db          # Video metadata (SQLite)
+├── wiki.db             # FTS5 search index (SQLite)
+├── wiki/
+│   ├── video/          # Video pages (JSON)
+│   ├── entity/         # Entity pages (JSON)
+│   ├── topic/          # Topic pages (JSON)
+│   ├── concept/        # Concept pages (JSON)
+│   └── _history/       # Version history
+└── frames/
+    ├── <id>_<ts>.jpg   # Single extracted frames
+    └── <id>_scenes/    # Scene-change frames + metadata
+```
 
 ---
 
@@ -399,16 +731,27 @@ MCP Server (FastMCP) ←─┘        │
 ```bash
 git clone https://github.com/0xchamin/mcptube.git
 cd mcptube
+git checkout vision
+python3.12 -m venv venv
+source venv/bin/activate
 pip install -e ".[dev]"
-pytest -v
+pytest
 ```
+
+---
+
+## 🗺️ Roadmap
+
+- [x] Wiki knowledge engine (entities, topics, concepts)
+- [x] Scene-change frame extraction + vision analysis
+- [x] Hybrid retrieval (FTS5 + agentic)
+- [x] CLI + MCP server
+- [ ] Playlist/series support
+- [ ] Web app with early access sign-up
+- [ ] Token-based payment integration
 
 ---
 
 ## 📄 License
 
-MIT License — see [LICENSE](LICENSE) for details.
-
----
-
-Built with [FastMCP](https://gofastmcp.com) · [yt-dlp](https://github.com/yt-dlp/yt-dlp) · [ChromaDB](https://www.trychroma.com) · [LiteLLM](https://github.com/BerriAI/litellm)
+MIT — see [LICENSE](LICENSE) for details.

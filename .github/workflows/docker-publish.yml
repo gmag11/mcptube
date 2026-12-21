@@ -1,0 +1,88 @@
+name: Build and publish Docker image
+
+on:
+  push:
+    tags:
+      - "**"
+  schedule:
+    # First day of every month at 06:00 UTC
+    - cron: "0 6 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+  actions: write
+
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Get latest yt-dlp version
+        id: ytdlp
+        run: |
+          LATEST=$(curl -fsSL https://pypi.org/pypi/yt-dlp/json | jq -r '.info.version')
+          echo "version=$LATEST" >> "$GITHUB_OUTPUT"
+          echo "Latest yt-dlp version: $LATEST"
+          echo "Last built yt-dlp version: ${{ vars.YTDLP_VERSION || 'none' }}"
+
+      - name: Decide whether to build
+        id: decide
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          LATEST: ${{ steps.ytdlp.outputs.version }}
+          RECORDED: ${{ vars.YTDLP_VERSION }}
+        run: |
+          if [ "$EVENT_NAME" = "schedule" ] && [ "$LATEST" = "$RECORDED" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "yt-dlp $LATEST is already recorded; skipping build."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set lowercase image name
+        id: image
+        if: steps.decide.outputs.skip != 'true'
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        if: steps.decide.outputs.skip != 'true'
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry
+        if: steps.decide.outputs.skip != 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker metadata
+        id: meta
+        if: steps.decide.outputs.skip != 'true'
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ steps.image.outputs.name }}
+          tags: |
+            type=raw,value=latest
+            type=ref,event=tag
+
+      - name: Build and push image
+        if: steps.decide.outputs.skip != 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          pull: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+      - name: Record built yt-dlp version
+        if: steps.decide.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.ytdlp.outputs.version }}
+        run: gh variable set YTDLP_VERSION --repo "$GITHUB_REPOSITORY" --body "$VERSION"

@@ -1,0 +1,18 @@
+services:
+  mcptube:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: mcptube
+    ports:
+      # Bound to localhost because the MCP server has no authentication.
+      - "127.0.0.1:9093:9093"
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - mcptube-data:/home/mcptube/.mcptube
+    restart: unless-stopped
+
+volumes:
+  mcptube-data:
