@@ -8,6 +8,7 @@ from urllib.request import urlopen
 
 import yt_dlp
 
+from mcptube.ingestion.ytdlp import ytdlp_options
 from mcptube.models import Chapter, TranscriptSegment, Video
 
 logger = logging.getLogger(__name__)
@@ -85,15 +86,13 @@ class YouTubeExtractor:
 
     def _fetch_info(self, url: str) -> dict:
         """Fetch video info dict from yt-dlp without downloading media."""
-        ydl_opts = {
-            "quiet": True,
-            "no_warnings": True,
-            "writesubtitles": True,
-            "writeautomaticsub": True,
-            "subtitleslangs": list(self._LANG_PREFERENCE),
-            "subtitlesformat": "json3",
-            "skip_download": True,
-        }
+        ydl_opts = ytdlp_options(
+            writesubtitles=True,
+            writeautomaticsub=True,
+            subtitleslangs=list(self._LANG_PREFERENCE),
+            subtitlesformat="json3",
+            skip_download=True,
+        )
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(url, download=False)
