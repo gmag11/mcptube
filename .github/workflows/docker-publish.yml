@@ -12,7 +12,6 @@ on:
 permissions:
   contents: read
   packages: write
-  actions: write
 
 jobs:
   docker:
@@ -20,6 +19,22 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Set lowercase image name
+        id: image
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Get latest yt-dlp version
         id: ytdlp
@@ -27,38 +42,59 @@ jobs:
           LATEST=$(curl -fsSL https://pypi.org/pypi/yt-dlp/json | jq -r '.info.version')
           echo "version=$LATEST" >> "$GITHUB_OUTPUT"
           echo "Latest yt-dlp version: $LATEST"
-          echo "Last built yt-dlp version: ${{ vars.YTDLP_VERSION || 'none' }}"
+
+      - name: Read published yt-dlp version
+        id: published
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+        run: |
+          PUBLISHED=""
+          if IMAGE_CONFIG=$(docker buildx imagetools inspect "$IMAGE:latest" --format '{{json .Image}}' 2>/dev/null); then
+            PUBLISHED=$(printf '%s' "$IMAGE_CONFIG" | jq -r '[.[] | .config.Labels?["io.mcptube.yt-dlp.version"] // empty][0] // empty')
+          fi
+          echo "version=$PUBLISHED" >> "$GITHUB_OUTPUT"
+          echo "Published yt-dlp version: ${PUBLISHED:-none}"
 
       - name: Decide whether to build
         id: decide
         env:
           EVENT_NAME: ${{ github.event_name }}
           LATEST: ${{ steps.ytdlp.outputs.version }}
-          RECORDED: ${{ vars.YTDLP_VERSION }}
+          PUBLISHED: ${{ steps.published.outputs.version }}
         run: |
-          if [ "$EVENT_NAME" = "schedule" ] && [ "$LATEST" = "$RECORDED" ]; then
+          if [ "$EVENT_NAME" = "schedule" ] && [ "$LATEST" = "$PUBLISHED" ]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "yt-dlp $LATEST is already recorded; skipping build."
+            echo "yt-dlp $LATEST is already published; skipping build."
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Set lowercase image name
-        id: image
+      - name: Compute image tags
+        id: version
         if: steps.decide.outputs.skip != 'true'
-        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
-
-      - name: Set up Docker Buildx
-        if: steps.decide.outputs.skip != 'true'
-        uses: docker/setup-buildx-action@v4
-
-      - name: Log in to GitHub Container Registry
-        if: steps.decide.outputs.skip != 'true'
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          YTDLP_VERSION: ${{ steps.ytdlp.outputs.version }}
+        run: |
+          if [ "$EVENT_NAME" = "push" ] && [ "$REF_TYPE" = "tag" ]; then
+            BASE="$REF_NAME"
+          else
+            BASE=$(git tag --sort=-v:refname | head -n 1 || true)
+            if [ -z "$BASE" ]; then
+              BASE=$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
+            fi
+          fi
+          BASE="${BASE#v}"
+          CORE="${BASE%%-*}"
+          MAJOR="${CORE%%.*}"
+          REST="${CORE#*.}"
+          MINOR="${MAJOR}.${REST%%.*}"
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
+          echo "primary=${BASE}-${YTDLP_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "major=$MAJOR" >> "$GITHUB_OUTPUT"
+          echo "minor=$MINOR" >> "$GITHUB_OUTPUT"
 
       - name: Docker metadata
         id: meta
@@ -67,8 +103,10 @@ jobs:
         with:
           images: ${{ steps.image.outputs.name }}
           tags: |
+            type=raw,value=${{ steps.version.outputs.primary }}
+            type=raw,value=${{ steps.version.outputs.major }}
+            type=raw,value=${{ steps.version.outputs.minor }}
             type=raw,value=latest
-            type=ref,event=tag
 
       - name: Build and push image
         if: steps.decide.outputs.skip != 'true'
@@ -77,12 +115,7 @@ jobs:
           context: .
           push: true
           pull: true
+          build-args: |
+            YT_DLP_VERSION=${{ steps.ytdlp.outputs.version }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-
-      - name: Record built yt-dlp version
-        if: steps.decide.outputs.skip != 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ steps.ytdlp.outputs.version }}
-        run: gh variable set YTDLP_VERSION --repo "$GITHUB_REPOSITORY" --body "$VERSION"

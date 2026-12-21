@@ -324,17 +324,19 @@ docker compose build --pull --no-cache && docker compose up -d
 
 ### Published image and CI
 
-The GitHub Actions workflow `.github/workflows/docker-publish.yml` builds and publishes the image to GHCR (`ghcr.io/<owner>/<repo>:latest`, plus the Git tag name on tag pushes):
+The GitHub Actions workflow `.github/workflows/docker-publish.yml` builds and publishes the image to GHCR (`ghcr.io/<owner>/<repo>`):
 
 - **On tag push**: always builds and publishes the image.
-- **Monthly** (first day of the month at 06:00 UTC): checks the latest `yt-dlp` version on PyPI and builds only if it differs from the `YTDLP_VERSION` repository variable.
+- **Monthly** (first day of the month at 06:00 UTC): checks the latest `yt-dlp` version on PyPI and compares it with the `io.mcptube.yt-dlp.version` label of the published `latest` image, building only if they differ.
 - **Manual**: can be triggered with `workflow_dispatch`.
 
-Requirements in the repository settings:
+Image tags:
 
-- Variable `YTDLP_VERSION` (Settings → Secrets and variables → Actions → Variables) stores the last built `yt-dlp` version. The workflow updates it after each successful build.
+- `<version>-<yt-dlp version>` — e.g. `0.2.2-2026.12.12`, using the Git tag version (without leading `v`) or the latest Git tag on scheduled runs, falling back to `pyproject.toml` when there are no tags.
+- `<major>` and `<major>.<minor>` — e.g. `0` and `0.2`.
+- `latest`.
 
-The image is pulled from GHCR with `docker pull ghcr.io/<owner>/<repo>:latest`. Packages are private by default; set the package visibility to public if you want anonymous pulls.
+All aliases are updated together on every build. The image is pulled with `docker pull ghcr.io/<owner>/<repo>:latest`. Packages are private by default; set the package visibility to public if you want anonymous pulls.
 
 ---
 

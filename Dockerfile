@@ -19,7 +19,13 @@ COPY --from=uv /uv /uvx /bin/
 WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY src ./src
-RUN uv pip install --system --no-cache .
+ARG YT_DLP_VERSION=""
+LABEL io.mcptube.yt-dlp.version="${YT_DLP_VERSION}"
+RUN if [ -n "$YT_DLP_VERSION" ]; then \
+        uv pip install --system --no-cache "yt-dlp==${YT_DLP_VERSION}" .; \
+    else \
+        uv pip install --system --no-cache .; \
+    fi
 
 ENV HOME=/home/mcptube \
     MCPTUBE_DATA_DIR=/home/mcptube/.mcptube
