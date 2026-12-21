@@ -136,23 +136,30 @@ class YouTubeExtractor:
         base = self._base_language(original_language)
 
         candidate_keys: list[str] = []
-        if original and original in subs:
-            candidate_keys.append(original)
-        if base and f"{base}-orig" in subs:
-            candidate_keys.append(f"{base}-orig")
-        if base and base in subs:
-            candidate_keys.append(base)
-        # Prefer explicit original tracks, then any other exact base-language match.
+        if base:
+            if original and original in subs:
+                candidate_keys.append(original)
+            if f"{base}-orig" in subs:
+                candidate_keys.append(f"{base}-orig")
+            if base in subs:
+                candidate_keys.append(base)
+            for key in subs:
+                if key not in candidate_keys and self._base_language(key) == base:
+                    candidate_keys.append(key)
+            # Never fall back to other languages when the original is known.
+            for key in candidate_keys:
+                data = self._get_original_json3(subs[key])
+                if data:
+                    return data
+            return None
+
+        # No language metadata: prefer explicit original tracks, then non-translated.
         for key in subs:
-            if key not in candidate_keys and (
-                key.endswith("-orig") or (base and self._base_language(key) == base)
-            ):
+            if key.endswith("-orig"):
                 candidate_keys.append(key)
-        # Fallback when metadata has no language: only non-translated tracks.
         for key in subs:
             if key not in candidate_keys:
                 candidate_keys.append(key)
-
         for key in candidate_keys:
             data = self._get_original_json3(subs[key])
             if data:

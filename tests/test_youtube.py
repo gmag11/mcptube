@@ -234,6 +234,34 @@ class TestExtract:
         assert video.transcript == []
         mock_urlopen.assert_not_called()
 
+    @patch("mcptube.ingestion.youtube.urlopen")
+    @patch("mcptube.ingestion.youtube.yt_dlp.YoutubeDL")
+    def test_extract_does_not_fall_back_to_other_languages(
+        self, mock_ydl_class, mock_urlopen
+    ):
+        info = self._make_info(
+            auto_captions={
+                "en": [
+                    {
+                        "ext": "json3",
+                        "url": "https://example.com/en.json3?lang=es&tlang=en",
+                    }
+                ],
+                "es": [{"ext": "json3", "url": "https://example.com/es.json3?lang=es"}],
+            }
+        )
+        info["language"] = "en-US"
+        mock_ydl = MagicMock()
+        mock_ydl.extract_info.return_value = info
+        mock_ydl_class.return_value.__enter__ = lambda s: mock_ydl
+        mock_ydl_class.return_value.__exit__ = MagicMock(return_value=False)
+
+        extractor = YouTubeExtractor()
+        video = extractor.extract("https://www.youtube.com/watch?v=BpibZSMGtdY")
+
+        assert video.transcript == []
+        mock_urlopen.assert_not_called()
+
     @patch("mcptube.ingestion.youtube.yt_dlp.YoutubeDL")
     def test_extract_download_error(self, mock_ydl_class):
         mock_ydl = MagicMock()
