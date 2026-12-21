@@ -22,7 +22,7 @@ WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY src ./src
 ARG YT_DLP_VERSION=""
-ARG INSTALL_EMBEDDINGS=false
+ARG INSTALL_EMBEDDINGS=true
 LABEL io.mcptube.yt-dlp.version="${YT_DLP_VERSION}"
 RUN EXTRAS="."; \
     if [ "$INSTALL_EMBEDDINGS" = "true" ]; then EXTRAS=".[embeddings]"; fi; \

@@ -722,14 +722,14 @@ mcptube reindex-embeddings          # build the index for existing wiki pages
 - **Updates**: new or updated wiki pages are indexed automatically; deleting a page removes its chunks. After changing the model, revision, or dimensions, run `mcptube reindex-embeddings` (the reindex is transactional and keeps the previous index if embedding fails).
 - **Precision**: the adapter enforces FP32-compatible output and rejects non-finite vectors; do not use FP16 model files with EmbeddingGemma 2.
 
-Docker users can install the optional extra at image build time (model weights still download at runtime into the persisted data volume):
+Docker images include the optional embedding dependencies by default (model weights still download lazily at runtime into the persisted data volume). Build with `INSTALL_EMBEDDINGS=false` only if you need a smaller image without embedding support:
 
 ```bash
-INSTALL_EMBEDDINGS=true docker compose build --pull --no-cache
+docker compose build --pull --no-cache
 docker compose up -d
 ```
 
-Set `MCPTUBE_EMBEDDING_ENABLED=true` in `.env` to activate it inside the container.
+Set `MCPTUBE_EMBEDDING_ENABLED=true` in `.env` to activate semantic/hybrid search inside the container (or `false` to disable it without rebuilding).
 
 ### YouTube Cookies (Optional)
 

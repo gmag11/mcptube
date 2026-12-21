@@ -121,5 +121,6 @@ jobs:
           pull: true
           build-args: |
             YT_DLP_VERSION=${{ steps.ytdlp.outputs.version }}
+            INSTALL_EMBEDDINGS=true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

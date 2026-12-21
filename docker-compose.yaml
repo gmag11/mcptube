@@ -4,7 +4,7 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        INSTALL_EMBEDDINGS: ${INSTALL_EMBEDDINGS:-false}
+        INSTALL_EMBEDDINGS: ${INSTALL_EMBEDDINGS:-true}
     container_name: mcptube
     ports:
       # Bound to localhost because the MCP server has no authentication.
