@@ -50,7 +50,7 @@ jobs:
         run: |
           PUBLISHED=""
           if IMAGE_CONFIG=$(docker buildx imagetools inspect "$IMAGE:latest" --format '{{json .Image}}' 2>/dev/null); then
-            PUBLISHED=$(printf '%s' "$IMAGE_CONFIG" | jq -r '[.[] | .config.Labels?["io.mcptube.yt-dlp.version"] // empty][0] // empty')
+            PUBLISHED=$(printf '%s' "$IMAGE_CONFIG" | jq -r '[.. | objects | select(has("config")) | .config.Labels?["io.mcptube.yt-dlp.version"] // empty][0] // empty')
           fi
           echo "version=$PUBLISHED" >> "$GITHUB_OUTPUT"
           echo "Published yt-dlp version: ${PUBLISHED:-none}"
