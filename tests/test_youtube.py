@@ -135,6 +135,105 @@ class TestExtract:
         video = extractor.extract("https://www.youtube.com/watch?v=BpibZSMGtdY")
         assert video.transcript[0].text == "Manual sub"
 
+    @patch("mcptube.ingestion.youtube.urlopen")
+    @patch("mcptube.ingestion.youtube.yt_dlp.YoutubeDL")
+    def test_extract_skips_translated_auto_captions(self, mock_ydl_class, mock_urlopen):
+        import json
+
+        original_json3 = self._make_json3([(0, 5000, "Original English")])
+        mock_urlopen.return_value.__enter__ = lambda s: s
+        mock_urlopen.return_value.__exit__ = MagicMock(return_value=False)
+        mock_urlopen.return_value.read.return_value = json.dumps(original_json3).encode()
+
+        info = self._make_info(
+            auto_captions={
+                "en": [
+                    {
+                        "ext": "json3",
+                        "url": "https://example.com/translated.json3?lang=ar&tlang=en",
+                    },
+                    {
+                        "ext": "json3",
+                        "url": "https://example.com/original.json3?lang=en",
+                    },
+                ]
+            }
+        )
+        mock_ydl = MagicMock()
+        mock_ydl.extract_info.return_value = info
+        mock_ydl_class.return_value.__enter__ = lambda s: mock_ydl
+        mock_ydl_class.return_value.__exit__ = MagicMock(return_value=False)
+
+        extractor = YouTubeExtractor()
+        video = extractor.extract("https://www.youtube.com/watch?v=BpibZSMGtdY")
+
+        assert video.transcript[0].text == "Original English"
+        called_url = str(mock_urlopen.call_args.args[0])
+        assert "original.json3" in called_url
+
+    @patch("mcptube.ingestion.youtube.urlopen")
+    @patch("mcptube.ingestion.youtube.yt_dlp.YoutubeDL")
+    def test_extract_uses_original_language_for_spanish_video(
+        self, mock_ydl_class, mock_urlopen
+    ):
+        import json
+
+        spanish_json3 = self._make_json3([(0, 5000, "Hola mundo")])
+        mock_urlopen.return_value.__enter__ = lambda s: s
+        mock_urlopen.return_value.__exit__ = MagicMock(return_value=False)
+        mock_urlopen.return_value.read.return_value = json.dumps(spanish_json3).encode()
+
+        info = self._make_info(
+            auto_captions={
+                "es": [{"ext": "json3", "url": "https://example.com/es.json3?lang=es"}],
+                "en": [
+                    {
+                        "ext": "json3",
+                        "url": "https://example.com/en.json3?lang=es&tlang=en",
+                    }
+                ],
+            }
+        )
+        info["language"] = "es-US"
+        mock_ydl = MagicMock()
+        mock_ydl.extract_info.return_value = info
+        mock_ydl_class.return_value.__enter__ = lambda s: mock_ydl
+        mock_ydl_class.return_value.__exit__ = MagicMock(return_value=False)
+
+        extractor = YouTubeExtractor()
+        video = extractor.extract("https://www.youtube.com/watch?v=BpibZSMGtdY")
+
+        assert video.transcript[0].text == "Hola mundo"
+        called_url = str(mock_urlopen.call_args.args[0])
+        assert "es.json3" in called_url
+
+    @patch("mcptube.ingestion.youtube.urlopen")
+    @patch("mcptube.ingestion.youtube.yt_dlp.YoutubeDL")
+    def test_extract_ignores_translated_tracks_when_no_original(
+        self, mock_ydl_class, mock_urlopen
+    ):
+        info = self._make_info(
+            auto_captions={
+                "en": [
+                    {
+                        "ext": "json3",
+                        "url": "https://example.com/en.json3?lang=es&tlang=en",
+                    }
+                ]
+            }
+        )
+        info["language"] = "es-US"
+        mock_ydl = MagicMock()
+        mock_ydl.extract_info.return_value = info
+        mock_ydl_class.return_value.__enter__ = lambda s: mock_ydl
+        mock_ydl_class.return_value.__exit__ = MagicMock(return_value=False)
+
+        extractor = YouTubeExtractor()
+        video = extractor.extract("https://www.youtube.com/watch?v=BpibZSMGtdY")
+
+        assert video.transcript == []
+        mock_urlopen.assert_not_called()
+
     @patch("mcptube.ingestion.youtube.yt_dlp.YoutubeDL")
     def test_extract_download_error(self, mock_ydl_class):
         mock_ydl = MagicMock()

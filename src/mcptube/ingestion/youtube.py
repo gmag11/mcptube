@@ -32,8 +32,6 @@ class YouTubeExtractor:
         re.compile(r"(?:youtube\.com/v/)([\w-]{11})"),
     ]
 
-    _LANG_PREFERENCE = ("en", "en-orig", "en-US", "en-GB")
-
     def extract(self, url: str) -> Video:
         """Extract metadata and transcript from a YouTube video URL.
 
@@ -89,7 +87,7 @@ class YouTubeExtractor:
         ydl_opts = ytdlp_options(
             writesubtitles=True,
             writeautomaticsub=True,
-            subtitleslangs=list(self._LANG_PREFERENCE),
+            subtitleslangs=["all"],
             subtitlesformat="json3",
             skip_download=True,
         )
@@ -103,42 +101,79 @@ class YouTubeExtractor:
             raise ExtractionError(f"Failed to extract video info: {e}") from e
 
     def _extract_transcript(self, info: dict) -> list[TranscriptSegment]:
-        """Extract transcript segments, preferring manual over auto-generated."""
+        """Extract transcript segments in the video's original language."""
         subtitles = info.get("subtitles") or {}
         auto_captions = info.get("automatic_captions") or {}
+        original_language = info.get("language")
 
-        sub_data = self._find_json3(subtitles) or self._find_json3(auto_captions)
+        sub_data = self._find_original_json3(subtitles, original_language)
         if not sub_data:
-            logger.warning("No English transcript available for: %s", info.get("id"))
+            sub_data = self._find_original_json3(auto_captions, original_language)
+        if not sub_data:
+            logger.warning(
+                "No original-language transcript available for: %s (language=%s)",
+                info.get("id"),
+                original_language,
+            )
             return []
 
         return self._parse_json3(sub_data)
 
-    def _find_json3(self, subs: dict) -> dict | None:
-        """Find and download json3 subtitle data for the best English variant."""
-        # Try preferred language codes first
-        for lang in self._LANG_PREFERENCE:
-            data = self._get_json3_for_lang(subs, lang)
+    @staticmethod
+    def _base_language(language: str | None) -> str | None:
+        """Normalize a language code to its base language (e.g. es-US -> es)."""
+        if not language:
+            return None
+        return language.split("-")[0].lower()
+
+    def _find_original_json3(
+        self,
+        subs: dict,
+        original_language: str | None,
+    ) -> dict | None:
+        """Find and download the original-language json3 subtitle track."""
+        original = original_language.lower() if original_language else None
+        base = self._base_language(original_language)
+
+        candidate_keys: list[str] = []
+        if original and original in subs:
+            candidate_keys.append(original)
+        if base and f"{base}-orig" in subs:
+            candidate_keys.append(f"{base}-orig")
+        if base and base in subs:
+            candidate_keys.append(base)
+        # Prefer explicit original tracks, then any other exact base-language match.
+        for key in subs:
+            if key not in candidate_keys and (
+                key.endswith("-orig") or (base and self._base_language(key) == base)
+            ):
+                candidate_keys.append(key)
+        # Fallback when metadata has no language: only non-translated tracks.
+        for key in subs:
+            if key not in candidate_keys:
+                candidate_keys.append(key)
+
+        for key in candidate_keys:
+            data = self._get_original_json3(subs[key])
             if data:
                 return data
-
-        # Fallback: any en-* variant
-        for lang in subs:
-            if lang.startswith("en"):
-                data = self._get_json3_for_lang(subs, lang)
-                if data:
-                    return data
-
         return None
 
-    def _get_json3_for_lang(self, subs: dict, lang: str) -> dict | None:
-        """Download json3 data for a specific language code if available."""
-        formats = subs.get(lang)
-        if not formats:
-            return None
+    @staticmethod
+    def _is_translated_track(url: str) -> bool:
+        """Return True when a caption URL represents a translated track."""
+        return bool(parse_qs(urlparse(url).query).get("tlang"))
+
+    def _get_original_json3(self, formats: list[dict]) -> dict | None:
+        """Download json3 data for the first original (non-translated) format."""
         for fmt in formats:
-            if fmt.get("ext") == "json3":
-                return self._download_json(fmt["url"])
+            if fmt.get("ext") != "json3" or not fmt.get("url"):
+                continue
+            if self._is_translated_track(fmt["url"]):
+                continue
+            data = self._download_json(fmt["url"])
+            if data:
+                return data
         return None
 
     def _download_json(self, url: str) -> dict | None:
