@@ -170,12 +170,22 @@ class McpTubeService:
 
     # --- Wiki operations ---
 
-    def wiki_search(self, query: str, limit: int = 10) -> list[WikiPageBase]:
-        """Search wiki pages via FTS5.
+    def wiki_search(
+        self,
+        query: str,
+        limit: int = 10,
+        mode: str | None = None,
+        page_type: WikiPageType | None = None,
+        tag: str | None = None,
+    ) -> list[WikiPageBase]:
+        """Search wiki pages using keyword, semantic, or hybrid retrieval.
 
         Args:
             query: Search query.
             limit: Maximum results.
+            mode: Optional search mode: keyword, semantic, or hybrid.
+            page_type: Optional page type filter.
+            tag: Optional tag filter.
 
         Returns:
             List of matching wiki pages.
@@ -185,7 +195,13 @@ class McpTubeService:
         """
         if not self._wiki:
             raise RuntimeError("Wiki search requires a wiki engine.")
-        return self._wiki.search(query, limit=limit)
+        return self._wiki.search(
+            query,
+            limit=limit,
+            mode=mode,
+            page_type=page_type,
+            tag=tag,
+        )
 
     def wiki_ask(self, question: str) -> str:
         """Ask a question — agentic hybrid retrieval over wiki.
@@ -271,16 +287,27 @@ class McpTubeService:
 
     # --- Search (backward compatible — now uses wiki) ---
 
-    def search(self, query: str, video_id: str | None = None, limit: int = 10) -> list[WikiPageBase]:
+    def search(
+        self,
+        query: str,
+        video_id: str | None = None,
+        limit: int = 10,
+        mode: str | None = None,
+        page_type: WikiPageType | None = None,
+        tag: str | None = None,
+    ) -> list[WikiPageBase]:
         """Search across the knowledge base.
 
-        Uses wiki FTS5 search. For video-scoped search, falls back
-        to transcript text search.
+        Uses wiki hybrid/keyword/semantic search. For video-scoped search,
+        falls back to returning the video page.
 
         Args:
             query: Natural language search query.
             video_id: If provided, scope search to a single video.
             limit: Maximum number of results.
+            mode: Optional keyword, semantic, or hybrid mode.
+            page_type: Optional page type filter.
+            tag: Optional tag filter.
 
         Returns:
             List of matching wiki pages.
@@ -291,9 +318,31 @@ class McpTubeService:
         if video_id:
             # Scoped search — get the video page and search its content
             page = self._wiki.get_page(f"video-{video_id}")
-            return [page] if page else []
+            if page is None:
+                return []
+            if page_type is not None and page.page_type != page_type:
+                return []
+            if tag is not None and tag not in page.tags:
+                return []
+            return [page]
 
-        return self._wiki.search(query, limit=limit)
+        return self._wiki.search(
+            query,
+            limit=limit,
+            mode=mode,
+            page_type=page_type,
+            tag=tag,
+        )
+
+    def reindex_embeddings(self) -> dict[str, int]:
+        """Rebuild the embedding index for all wiki pages.
+
+        Raises:
+            RuntimeError: If wiki engine is not configured.
+        """
+        if not self._wiki:
+            raise RuntimeError("Reindexing embeddings requires a wiki engine.")
+        return self._wiki.reindex_embeddings()
 
     # --- Frames ---
 

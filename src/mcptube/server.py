@@ -39,7 +39,7 @@ mcp = FastMCP(
         ### Wiki Knowledge Base
         - `wiki_list(page_type?, tag?)` — Browse wiki pages (entity, topic, concept, video).
         - `wiki_show(slug)` — Read a specific wiki page in full.
-        - `wiki_search(query, limit)` — Full-text search across wiki pages.
+        - `wiki_search(query, limit?, mode?, page_type?, tag?)` — Keyword, semantic, or hybrid search.
         - `wiki_toc()` — Get the wiki table of contents.
         - `wiki_ask(question)` — Ask a question — answered via agentic wiki retrieval.
         - `wiki_history(slug)` — View version history for a wiki page.
@@ -193,14 +193,30 @@ def wiki_show(slug: str) -> dict:
 
 
 @mcp.tool(annotations={"readOnlyHint": True})
-def wiki_search(query: str, limit: int = 10) -> list[dict]:
-    """Full-text search across all wiki pages.
+def wiki_search(
+    query: str,
+    limit: int = 10,
+    mode: str | None = None,
+    page_type: str | None = None,
+    tag: str | None = None,
+) -> list[dict]:
+    """Search across all wiki pages via keyword, semantic, or hybrid retrieval.
 
     Args:
         query: Search query string.
         limit: Maximum number of results (default 10).
+        mode: Optional search mode: "keyword", "semantic", or "hybrid".
+        page_type: Optional filter: "video", "entity", "topic", or "concept".
+        tag: Optional tag filter.
     """
-    pages = _get_service().wiki_search(query, limit=limit)
+    pt = WikiPageType(page_type) if page_type else None
+    pages = _get_service().wiki_search(
+        query,
+        limit=limit,
+        mode=mode,
+        page_type=pt,
+        tag=tag,
+    )
     return [_page_summary(p) for p in pages]
 
 

@@ -76,16 +76,30 @@ class WikiRepository(ABC):
     # --- Search ---
 
     @abstractmethod
-    def search(self, query: str, limit: int = 10) -> list[WikiPageBase]:
-        """Full-text search across all wiki pages via FTS5.
+    def search(
+        self,
+        query: str,
+        limit: int = 10,
+        mode: str | None = None,
+        page_type: WikiPageType | None = None,
+        tag: str | None = None,
+    ) -> list[WikiPageBase]:
+        """Search across all wiki pages.
 
         Args:
             query: Search query string.
             limit: Maximum number of results.
+            mode: Optional search mode: keyword, semantic, or hybrid.
+            page_type: Optional page type filter.
+            tag: Optional tag filter.
 
         Returns:
             List of matching wiki pages ordered by relevance.
         """
+
+    @abstractmethod
+    def reindex_embeddings(self) -> dict[str, int]:
+        """Rebuild the optional embedding index for all wiki pages."""
 
     # --- Typed convenience getters ---
 

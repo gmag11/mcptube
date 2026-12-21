@@ -62,17 +62,33 @@ class WikiEngine:
 
     # --- Retrieval ---
 
-    def search(self, query: str, limit: int = 10) -> list[WikiPageBase]:
-        """FTS5 search across wiki pages.
+    def search(
+        self,
+        query: str,
+        limit: int = 10,
+        mode: str | None = None,
+        page_type: WikiPageType | None = None,
+        tag: str | None = None,
+    ) -> list[WikiPageBase]:
+        """Search across wiki pages using the configured retrieval mode.
 
         Args:
             query: Search query string.
             limit: Maximum results.
+            mode: Optional keyword, semantic, or hybrid mode.
+            page_type: Optional page type filter.
+            tag: Optional tag filter.
 
         Returns:
             List of matching wiki pages.
         """
-        return self._repo.search(query, limit=limit)
+        return self._repo.search(
+            query,
+            limit=limit,
+            mode=mode,
+            page_type=page_type,
+            tag=tag,
+        )
 
     def ask(self, question: str) -> str:
         """Agentic Q&A — hybrid retrieval over wiki.
@@ -149,6 +165,10 @@ Guidelines:
         return self._repo.get_page_history(slug)
 
     # --- Cleanup ---
+
+    def reindex_embeddings(self) -> dict[str, int]:
+        """Rebuild the embedding index for all current wiki pages."""
+        return self._repo.reindex_embeddings()
 
     def remove_video(self, video_id: str) -> int:
         """Remove a video's wiki page and clean references from other pages.

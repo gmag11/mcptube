@@ -7,14 +7,13 @@ import pytest
 
 from mcptube.models import Video
 from mcptube.storage.sqlite import SQLiteVideoRepository
-from mcptube.storage.vectorstore import ChromaVectorStore
 
 
 @pytest.fixture
 def server_service(sample_video):
     """Patch the server's _get_service to use in-memory backends."""
     repo = SQLiteVideoRepository(":memory:")
-    #store = ChromaVectorStore(":memory:")
+
 
     from mcptube.ingestion.youtube import YouTubeExtractor
     extractor = YouTubeExtractor()
