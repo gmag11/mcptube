@@ -20,11 +20,14 @@ WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY src ./src
 ARG YT_DLP_VERSION=""
+ARG INSTALL_EMBEDDINGS=false
 LABEL io.mcptube.yt-dlp.version="${YT_DLP_VERSION}"
-RUN if [ -n "$YT_DLP_VERSION" ]; then \
-        uv pip install --system --no-cache "yt-dlp==${YT_DLP_VERSION}" .; \
+RUN EXTRAS="."; \
+    if [ "$INSTALL_EMBEDDINGS" = "true" ]; then EXTRAS=".[embeddings]"; fi; \
+    if [ -n "$YT_DLP_VERSION" ]; then \
+        uv pip install --system --no-cache "yt-dlp==${YT_DLP_VERSION}" "$EXTRAS"; \
     else \
-        uv pip install --system --no-cache .; \
+        uv pip install --system --no-cache "$EXTRAS"; \
     fi
 
 ENV HOME=/home/mcptube \
