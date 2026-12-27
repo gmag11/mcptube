@@ -1,6 +1,8 @@
 """Wiki engine — orchestrates knowledge extraction, updates, and retrieval."""
 
 import logging
+import re
+from collections.abc import Sequence
 
 from mcptube.language import with_language
 from mcptube.llm import LLMClient, LLMError
@@ -20,6 +22,15 @@ class WikiEngine:
     This is the single entry point that McpTubeService calls.
     It coordinates extraction, updates, retrieval, and TOC generation.
     """
+
+    _TITLE_GUIDELINE = (
+        '- Begin with a line "TITLE: " followed by the subject of the question in 2 to 4 words '
+        "(at most 30 characters), then a blank line and the answer"
+    )
+    _TITLE_LINE = re.compile(r"\s*[*_#\s]*TITLE\s*[*_]*:[ \t]*([^\n]+)\n", re.IGNORECASE)
+
+    _MAX_HISTORY_MESSAGES = 6
+    _MAX_HISTORY_CHARS = 2000
 
     def __init__(self, repo: WikiRepository, llm: LLMClient) -> None:
         self._repo = repo
@@ -105,7 +116,34 @@ class WikiEngine:
             tag=tag,
         )
 
-    def ask(self, question: str) -> str:
+    def ask_candidates(
+        self, question: str, previous_question: str = "", context_slugs: Sequence[str] = ()
+    ) -> list[WikiPageBase]:
+        """Find the pages to answer from.
+
+        Follow-up questions often do not name their subject ("and which came first?"), so
+        they are searched together with the previous question, and up to three pages used
+        for the previous answer (context_slugs) are kept as candidates.
+        """
+        if previous_question:
+            pages = self._repo.search(f"{previous_question} {question}", limit=5)
+            pages += self._repo.search(question, limit=2 if pages else 5)
+        else:
+            pages = self._repo.search(question, limit=5)
+        candidates = {page.slug: page for page in pages}
+        for slug in [slug for slug in context_slugs if slug not in candidates][:3]:
+            if page := self._repo.get_page(slug):
+                candidates[slug] = page
+        return list(candidates.values())
+
+    def ask(
+        self,
+        question: str,
+        history: Sequence[tuple[str, str]] = (),
+        candidates: list[WikiPageBase] | None = None,
+        *,
+        extra_guideline: str = "",
+    ) -> str:
         """Agentic Q&A — hybrid retrieval over wiki.
 
         Step 1: FTS5 narrows to candidate pages
@@ -113,9 +151,12 @@ class WikiEngine:
 
         Args:
             question: User's question.
+            history: Earlier (role, text) messages of the conversation.
+            candidates: Pages to answer from; searched when omitted.
+            extra_guideline: Additional rule for the answer.
 
         Returns:
-            Answer string.
+            Answer in Markdown.
 
         Raises:
             LLMError: If LLM call fails.
@@ -124,7 +165,8 @@ class WikiEngine:
             raise LLMError("Asking questions requires an LLM. Set an API key.")
 
         # Step 1: FTS5 search for candidates
-        candidates = self._repo.search(question, limit=5)
+        if candidates is None:
+            candidates = self.ask_candidates(question)
 
         # Step 2: Get TOC for broader context
         toc = self._repo.get_toc()
@@ -136,6 +178,14 @@ class WikiEngine:
 
         candidates_section = "\n\n---\n\n".join(candidate_texts) if candidate_texts else "(No direct matches found)"
 
+        history_section = ""
+        if history:
+            turns = "\n\n".join(
+                f"{role.upper()}: {text[: self._MAX_HISTORY_CHARS]}"
+                for role, text in history[-self._MAX_HISTORY_MESSAGES :]
+            )
+            history_section = f"## Conversation So Far\n{turns}\n\n"
+
         prompt = f"""You are a knowledgeable assistant with access to a curated video wiki.
 Use the wiki content below to answer the user's question thoroughly and accurately.
 
@@ -145,17 +195,33 @@ Use the wiki content below to answer the user's question thoroughly and accurate
 ## Most Relevant Pages
 {candidates_section}
 
-## Question
+{history_section}## Question
 {question}
 
 Guidelines:
 - Answer based ONLY on the wiki content provided
-- Cite video sources when referencing specific information
+- Cite video sources when referencing specific information, giving wiki page slugs in backticks
 - If the wiki doesn't contain enough information, say so
 - If multiple videos offer different perspectives, present all of them
-- Be thorough but concise"""
+- Be thorough but concise
+- Format the answer in Markdown
+{extra_guideline}""".rstrip()
 
         return self._llm._complete(with_language(prompt), max_tokens=16384)
+
+    def ask_with_title(
+        self, question: str, candidates: list[WikiPageBase] | None = None
+    ) -> tuple[str | None, str]:
+        """Answer the first question of a conversation and name it, in a single LLM call.
+
+        Returns:
+            The title, or None if the LLM did not provide one, and the answer.
+        """
+        answer = self.ask(question, candidates=candidates, extra_guideline=self._TITLE_GUIDELINE)
+        match = self._TITLE_LINE.match(answer)
+        if not match or not answer[match.end() :].strip():
+            return None, answer
+        return match[1].strip(" *_`\"'“”«»."), answer[match.end() :].strip()
 
     # --- Page access ---
 

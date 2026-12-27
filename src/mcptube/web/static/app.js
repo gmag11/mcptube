@@ -7,8 +7,6 @@
     overviewPromise: null,
     wikiCache: null,
     videosCache: null,
-    askMessages: [],
-    lastAskStats: null,
     renderToken: 0,
     authStatus: null,
     authUser: null,
@@ -614,7 +612,7 @@
       else if (first === "videos" && route.segments[1]) await renderVideoDetail(token, route.segments[1]);
       else if (first === "wiki" && route.segments[1]) await renderWikiDetail(token, route.segments[1]);
       else if (first === "wiki") await renderWiki(token);
-      else if (first === "ask") await renderAsk(token);
+      else if (first === "ask") await renderAsk(token, route);
       else if (first === "embeddings") await renderEmbeddings(token);
       else if (first === "reports" && route.segments[1]) await renderReportDetail(token, route.segments[1]);
       else if (first === "reports") await renderReports(token, route);
@@ -1514,9 +1512,17 @@
 
   // --- Ask Wiki ---
 
-  async function renderAsk(token) {
-    const [overview, embeddings] = await Promise.all([fetchOverview(), api("/api/embeddings")]);
+  async function renderAsk(token, route) {
+    let chatId = route.segments[1] || null;
+    const [overview, embeddings, chatList, chat] = await Promise.all([
+      fetchOverview(),
+      api("/api/embeddings"),
+      api("/api/chats"),
+      chatId ? api(`/api/chats/${encodeURIComponent(chatId)}`) : null,
+    ]);
     if (token !== state.renderToken) return;
+    let chats = chatList.items || [];
+    let messages = chat ? chat.messages : [];
     const stats = overview.stats || {};
 
     main.innerHTML = `
@@ -1526,6 +1532,10 @@
         actions: `<button type="button" class="btn btn-primary" id="new-chat">${icon.plus} New chat</button>`,
       })}
       <div class="ask-layout">
+        <nav class="panel chat-history" aria-labelledby="chat-history-heading">
+          <h2 class="panel-title" id="chat-history-heading">Conversations</h2>
+          <div id="chat-history"></div>
+        </nav>
         <section class="panel chat-panel" aria-labelledby="chat-heading">
           <div class="chat-header">
             <div class="chat-agent">
@@ -1546,7 +1556,7 @@
             <button type="submit" class="btn btn-primary" id="ask-submit">Send</button>
           </form>
         </section>
-        <aside>
+        <aside class="ask-aside">
           <section class="panel panel-pad detail-section" aria-labelledby="ask-sources-heading">
             <div class="panel-header">
               <h2 class="panel-title" id="ask-sources-heading">Sources</h2>
@@ -1562,7 +1572,7 @@
               <div class="detail-row"><dt>Chunks</dt><dd>${fmtNumber(stats.chunks)}</dd></div>
               <div class="detail-row"><dt>Model</dt><dd>${esc(friendlyModel(embeddings.model))}</dd></div>
               <div class="detail-row"><dt>Dimensions</dt><dd>${fmtNumber(embeddings.dimensions)}</dd></div>
-              <div class="detail-row"><dt>Latency</dt><dd class="${state.lastAskStats ? "is-good" : ""}" id="ask-latency">${state.lastAskStats ? esc(fmtMs(state.lastAskStats.latency_ms)) : "—"}</dd></div>
+              <div class="detail-row"><dt>Latency</dt><dd id="ask-latency">—</dd></div>
             </dl>
           </section>
         </aside>
@@ -1576,16 +1586,23 @@
     const submitButton = $("#ask-submit");
     let busy = false;
 
-    function latestSources() {
-      for (let index = state.askMessages.length - 1; index >= 0; index -= 1) {
-        const message = state.askMessages[index];
-        if (message.role === "assistant" && !message.error && message.sources) return message.sources;
-      }
-      return [];
+    const latestAnswer = () => messages.findLast((message) => message.role === "assistant" && !message.error && !message.pending);
+
+    function paintHistory() {
+      $("#chat-history").innerHTML = chats.length
+        ? `<ul class="chat-history-list">${chats.map((item) => `
+          <li class="chat-history-item">
+            <a href="#/ask/${encodeURIComponent(item.id)}" ${item.id === chatId ? 'aria-current="page"' : ""}>
+              <span class="chat-history-title">${esc(item.title)}</span>
+              <span class="chat-history-date">${esc(fmtRelative(item.updated_at))}</span>
+            </a>
+            <button type="button" class="chat-history-delete" data-delete-chat="${esc(item.id)}" aria-label="Delete conversation: ${esc(item.title)}">×</button>
+          </li>`).join("")}</ul>`
+        : `<p class="panel-subtitle">Your conversations will appear here.</p>`;
     }
 
     function paint() {
-      if (!state.askMessages.length) {
+      if (!messages.length) {
         messagesHost.innerHTML = `
           <div class="chat-empty">
             <div class="chat-bubble" style="max-width:620px">Ask a question and I will search the wiki and transcripts. Answers include source pages you can open.</div>
@@ -1595,7 +1612,7 @@
             </div>
           </div>`;
       } else {
-        messagesHost.innerHTML = state.askMessages.map((message) => {
+        messagesHost.innerHTML = messages.map((message) => {
           if (message.role === "user") {
             return `<div class="chat-message is-user"><p class="chat-meta" style="text-align:end">You</p><div class="chat-bubble">${esc(message.text)}</div></div>`;
           }
@@ -1612,13 +1629,14 @@
           return `
             <div class="chat-message is-assistant">
               <p class="chat-meta">MCPTube Wiki${sources.length ? ` · ${sources.length} source${sources.length === 1 ? "" : "s"}` : ""}</p>
-              <div class="chat-bubble">${esc(message.text)}</div>
+              <div class="chat-bubble markdown">${renderMarkdown(message.text)}</div>
               ${citations}
             </div>`;
         }).join("");
       }
       messagesHost.scrollTop = messagesHost.scrollHeight;
-      const sources = latestSources();
+      const answer = latestAnswer();
+      const sources = answer?.sources || [];
       sourceCount.textContent = `${sources.length} cited`;
       if (sources.length) {
         sourcesHost.innerHTML = `<ul class="item-list">${sources.map((source, index) => `
@@ -1634,8 +1652,8 @@
         sourcesHost.innerHTML = `<p class="panel-subtitle">Ask a question to see the wiki pages used as sources.</p>`;
       }
       const latency = $("#ask-latency");
-      if (latency) latency.textContent = state.lastAskStats ? fmtMs(state.lastAskStats.latency_ms) : "—";
-      if (latency) latency.classList.toggle("is-good", Boolean(state.lastAskStats));
+      latency.textContent = answer?.stats ? fmtMs(answer.stats.latency_ms) : "—";
+      latency.classList.toggle("is-good", Boolean(answer?.stats));
     }
 
     messagesHost.addEventListener("click", (event) => {
@@ -1659,19 +1677,31 @@
       if (!question) { input.focus(); return; }
       busy = true;
       input.value = "";
-      state.askMessages.push({ role: "user", text: question });
-      state.askMessages.push({ role: "assistant", pending: true });
+      messages.push({ role: "user", text: question }, { role: "assistant", pending: true });
       paint();
       setBusy(submitButton, true, "Thinking…");
       try {
-        const result = await api("/api/ask", { method: "POST", body: JSON.stringify({ question }) });
-        state.askMessages.pop();
-        state.askMessages.push({ role: "assistant", text: result.answer, sources: result.sources || [], stats: result.stats || null });
-        state.lastAskStats = result.stats || null;
+        const result = await api("/api/ask", { method: "POST", body: JSON.stringify({ question, chat_id: chatId }) });
+        if (token !== state.renderToken) {
+          // The user moved elsewhere, but the server has saved the answer.
+          if (result.chat) toast(`Answer ready in Ask Wiki: ${truncate(result.chat.title, 60)}`);
+          return;
+        }
+        messages.pop();
+        messages.push({ role: "assistant", text: result.answer, sources: result.sources || [], stats: result.stats || null });
+        if (result.chat) {
+          chatId = result.chat.id;
+          chats = [result.chat, ...chats.filter((item) => item.id !== chatId)];
+          window.history.replaceState(null, "", `#/ask/${encodeURIComponent(chatId)}`);
+          paintHistory();
+        } else {
+          toast("The answer could not be saved to the conversation.", "error");
+        }
         paint();
       } catch (error) {
-        state.askMessages.pop();
-        state.askMessages.push({ role: "assistant", error: true, text: error.message });
+        if (token !== state.renderToken) return;
+        messages.pop();
+        messages.push({ role: "assistant", error: true, text: error.message });
         paint();
       } finally {
         busy = false;
@@ -1681,12 +1711,42 @@
     });
 
     $("#new-chat").addEventListener("click", () => {
-      state.askMessages = [];
-      state.lastAskStats = null;
+      if (chatId || busy) {
+        if (window.location.hash === "#/ask") render();
+        else navigate("#/ask");
+        return;
+      }
+      messages = [];
       paint();
       input.focus();
     });
 
+    $("#chat-history").addEventListener("click", async (event) => {
+      const button = event.target.closest("[data-delete-chat]");
+      if (!button) return;
+      const id = button.dataset.deleteChat;
+      const agreed = await confirmAction({
+        title: "Delete conversation?",
+        message: `"${chats.find((item) => item.id === id)?.title}" will be permanently deleted.`,
+        confirmLabel: "Delete",
+      });
+      if (!agreed) return;
+      try {
+        await api(`/api/chats/${encodeURIComponent(id)}`, { method: "DELETE" });
+      } catch (error) {
+        toast(error.message, "error");
+        return;
+      }
+      if (token !== state.renderToken) return;
+      if (id === chatId) {
+        navigate("#/ask");
+        return;
+      }
+      chats = chats.filter((item) => item.id !== id);
+      paintHistory();
+    });
+
+    paintHistory();
     paint();
   }
 

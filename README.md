@@ -488,7 +488,7 @@ Account management commands (`mcptube auth ...`) are described in [Local account
 - **Search** — hybrid, semantic or keyword search with page-type and tag filters.
 - **Video Library** — filter/sort/paginate videos, add or remove videos, inspect transcripts and chapters, extract frames.
 - **Wiki Pages** — browse/filter pages, inspect entities, topics, concepts and video notes, rebuild embeddings.
-- **Ask Wiki** — grounded Q&A with cited sources and retrieval details (requires a configured LLM provider).
+- **Ask Wiki** — grounded Q&A with cited sources and retrieval details (requires a configured LLM provider). Conversations are saved and can be reopened, continued or deleted; follow-up questions take the previous messages into account. With authentication enabled, each user only sees their own.
 - **Embeddings & Index** — runtime status, per-type chunk distribution, configuration, storage sizes and reindex action.
 - **Reports** — generate and persist single-video, cross-video and theme-synthesis reports in `<data_dir>/reports`.
 - **Discovery** — search YouTube by topic and add results to the library.
@@ -957,6 +957,7 @@ Every LLM call (chat, classification, wiki extraction, vision frame descriptions
 ├── wiki.db             # FTS5 search index (SQLite)
 ├── embeddings.db       # Optional local embedding index (SQLite)
 ├── auth.db             # Accounts, sessions, tokens and OIDC links (when auth is used)
+├── chats.db            # Ask Wiki conversations (SQLite)
 ├── cookies.txt         # Optional YouTube cookies
 ├── models/             # Optional cached embedding model weights
 ├── reports/            # Reports saved from the dashboard (JSON)

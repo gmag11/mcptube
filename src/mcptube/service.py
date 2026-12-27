@@ -1,9 +1,10 @@
 """Core business logic for mcptube-vision."""
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from mcptube.chat_store import ChatStore
 from mcptube.config import settings
 from mcptube.ingestion.frames import FrameExtractor
 from mcptube.ingestion.youtube import YouTubeExtractor
@@ -66,6 +67,7 @@ class McpTubeService:
         self._scene_extractor = scene_extractor or SceneFrameExtractor()
         self._vision_describer = vision_describer or VisionDescriber(self._llm)
         self.translation_job = TranslationJob()
+        self.chats = ChatStore(settings.data_dir / "chats.db")
         self._report_store = report_store or ReportStore(settings.data_dir / "reports")
 
         if self._llm.available:
@@ -207,21 +209,44 @@ class McpTubeService:
             tag=tag,
         )
 
-    def wiki_ask(self, question: str) -> str:
+    def wiki_ask_candidates(
+        self, question: str, previous_question: str = "", context_slugs: Sequence[str] = ()
+    ) -> list[WikiPageBase]:
+        """Find the wiki pages to answer a question from."""
+        if not self._wiki:
+            raise RuntimeError("Wiki Q&A requires a wiki engine.")
+        return self._wiki.ask_candidates(question, previous_question, context_slugs)
+
+    def wiki_ask_with_title(
+        self, question: str, candidates: list[WikiPageBase] | None = None
+    ) -> tuple[str | None, str]:
+        """Answer the first question of a conversation and suggest a short title for it."""
+        if not self._wiki:
+            raise RuntimeError("Wiki Q&A requires a wiki engine.")
+        return self._wiki.ask_with_title(question, candidates)
+
+    def wiki_ask(
+        self,
+        question: str,
+        history: Sequence[tuple[str, str]] = (),
+        candidates: list[WikiPageBase] | None = None,
+    ) -> str:
         """Ask a question — agentic hybrid retrieval over wiki.
 
         Args:
             question: User's question.
+            history: Earlier (role, text) messages of the conversation.
+            candidates: Pages to answer from; searched when omitted.
 
         Returns:
-            Answer string.
+            Answer in Markdown.
 
         Raises:
             RuntimeError: If wiki engine is not configured.
         """
         if not self._wiki:
             raise RuntimeError("Wiki Q&A requires a wiki engine.")
-        return self._wiki.ask(question)
+        return self._wiki.ask(question, history=history, candidates=candidates)
 
     def wiki_list(
         self,

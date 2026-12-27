@@ -6,9 +6,10 @@ import json
 import logging
 import mimetypes
 import secrets
+import sqlite3
 import time
 from collections.abc import Callable
-from functools import wraps
+from functools import partial, wraps
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,7 @@ from mcptube.auth_store import (
     UserNotFoundError,
     token_public,
 )
+from mcptube.chat_store import LOCAL_OWNER
 from mcptube.config import settings
 from mcptube.embeddings import EmbeddingError
 from mcptube.ingestion.frames import FrameExtractionError
@@ -315,6 +317,11 @@ def _protected(*, mutating: bool = False):
         return wrapper
 
     return decorator
+
+
+def _chat_owner(request: Request) -> int:
+    """Conversations are private to each account."""
+    return request.state.auth.user.id if settings.auth_enabled else LOCAL_OWNER
 
 
 async def _json_body(request: Request) -> dict[str, Any] | None:
@@ -1052,17 +1059,41 @@ def register_web_routes(mcp, get_service: Callable[[], McpTubeService]) -> None:
         question = str(body.get("question", "")).strip()
         if not question:
             return _error("A question is required")
+        chat_id = body.get("chat_id") or None
+        if chat_id is not None and not isinstance(chat_id, str):
+            return _error("'chat_id' must be a string")
         service = get_service()
+        owner_id = _chat_owner(request)
+        messages: list[dict[str, Any]] = []
+        if chat_id:
+            chat = await run_in_threadpool(service.chats.get, chat_id, owner_id)
+            if chat is None:
+                return _error("Conversation not found", 404, "not_found")
+            messages = chat["messages"]
 
         def run_ask():
             started = time.perf_counter()
-            sources = service.wiki_search(question, limit=5)
-            answer = service.wiki_ask(question)
+            sources = service.wiki_ask_candidates(
+                question,
+                previous_question=messages[-2]["text"] if messages else "",
+                context_slugs=[item["slug"] for item in messages[-1]["sources"]]
+                if messages
+                else [],
+            )
+            title = None
+            if messages:
+                answer = service.wiki_ask(
+                    question,
+                    history=[(message["role"], message["text"]) for message in messages],
+                    candidates=sources,
+                )
+            else:
+                title, answer = service.wiki_ask_with_title(question, sources)
             elapsed_ms = int((time.perf_counter() - started) * 1000)
-            return answer, sources, elapsed_ms
+            return title, answer, [_page_summary(page) for page in sources], elapsed_ms
 
         try:
-            answer, sources, elapsed_ms = await run_in_threadpool(run_ask)
+            title, answer, sources, elapsed_ms = await run_in_threadpool(run_ask)
         except (RuntimeError, LLMError) as exc:
             return _error(str(exc), 503, "llm_unavailable")
         except EmbeddingError as exc:
@@ -1071,19 +1102,65 @@ def register_web_routes(mcp, get_service: Callable[[], McpTubeService]) -> None:
             logger.exception("Ask request failed")
             return _error(f"Could not answer question: {exc}", 500)
         embeddings = await run_in_threadpool(service.embedding_stats)
+        stats = {
+            "mode": await run_in_threadpool(service.resolve_search_mode, None),
+            "pages_searched": embeddings["wiki_pages"],
+            "chunks": embeddings["chunks"],
+            "model": embeddings["model"],
+            "dimensions": embeddings["dimensions"],
+            "latency_ms": elapsed_ms,
+        }
+        try:
+            saved = await run_in_threadpool(
+                partial(
+                    service.chats.add_exchange,
+                    owner_id,
+                    question,
+                    answer,
+                    chat_id=chat_id,
+                    title=title,
+                    sources=sources,
+                    stats=stats,
+                )
+            )
+        except (sqlite3.Error, OSError):
+            # The answer has already been paid for: return it even if it cannot be saved.
+            logger.exception("Could not save the conversation")
+            saved = None
         return JSONResponse({
             "question": question,
             "answer": answer,
-            "sources": [_page_summary(page) for page in sources],
-            "stats": {
-                "mode": await run_in_threadpool(service.resolve_search_mode, None),
-                "pages_searched": embeddings["wiki_pages"],
-                "chunks": embeddings["chunks"],
-                "model": embeddings["model"],
-                "dimensions": embeddings["dimensions"],
-                "latency_ms": elapsed_ms,
-            },
+            "sources": sources,
+            "stats": stats,
+            "chat": saved,
         })
+
+    @mcp.custom_route("/api/chats", methods=["GET"], include_in_schema=False)
+    @_protected()
+    async def api_chats(request: Request) -> Response:
+        service = get_service()
+        items = await run_in_threadpool(service.chats.list, _chat_owner(request))
+        return JSONResponse({"items": items})
+
+    @mcp.custom_route("/api/chats/{chat_id}", methods=["GET"], include_in_schema=False)
+    @_protected()
+    async def api_chat_detail(request: Request) -> Response:
+        chat = await run_in_threadpool(
+            get_service().chats.get, request.path_params["chat_id"], _chat_owner(request)
+        )
+        if chat is None:
+            return _error("Conversation not found", 404, "not_found")
+        return JSONResponse(chat)
+
+    @mcp.custom_route("/api/chats/{chat_id}", methods=["DELETE"], include_in_schema=False)
+    @_protected(mutating=True)
+    async def api_chat_delete(request: Request) -> Response:
+        chat_id = request.path_params["chat_id"]
+        if not await run_in_threadpool(
+            get_service().chats.delete, chat_id, _chat_owner(request)
+        ):
+            return _error("Conversation not found", 404, "not_found")
+        return JSONResponse({"status": "deleted", "id": chat_id})
 
     @mcp.custom_route("/api/embeddings", methods=["GET"], include_in_schema=False)
     @_protected()
