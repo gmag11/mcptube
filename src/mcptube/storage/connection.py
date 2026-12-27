@@ -1,7 +1,13 @@
 """Thread-safe access to SQLite databases from the web server's worker threads."""
 
+import logging
 import sqlite3
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 
 class ThreadLocalConnection:
@@ -36,3 +42,34 @@ class ThreadLocalConnection:
         """Close the calling thread's connection."""
         self.get().close()
         self._local = threading.local()
+
+
+class PrivateDatabase:
+    """A small database readable by its owner only, opened for each operation."""
+
+    def __init__(self, db_path: str | Path, schema: str) -> None:
+        self._db_path = Path(db_path).expanduser()
+        self._schema = schema
+        self._ready = False
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """Open the database, creating it on first use, and commit on success."""
+        if not self._ready:
+            self._db_path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                self._db_path.touch(mode=0o600)
+                self._db_path.chmod(0o600)
+            except OSError as exc:
+                logger.warning("Could not restrict permissions of %s: %s", self._db_path, exc)
+        conn = sqlite3.connect(self._db_path, timeout=30.0)
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON")
+            if not self._ready:
+                conn.executescript(self._schema)
+                self._ready = True
+            with conn:
+                yield conn
+        finally:
+            conn.close()

@@ -492,6 +492,7 @@ Account management commands (`mcptube auth ...`) are described in [Local account
 - **Embeddings & Index** — runtime status, per-type chunk distribution, configuration, storage sizes and reindex action.
 - **Reports** — generate and persist single-video, cross-video and theme-synthesis reports in `<data_dir>/reports`.
 - **Discovery** — search YouTube by topic and add results to the library.
+- **Usage & Cost** — tokens (input, cached and output) and estimated cost of the LLM calls, per day, use and model (administrators only when authentication is enabled).
 - **Settings** — content language and translation of the existing wiki.
 - **Account** — password, personal access tokens, OIDC linking and, for administrators, sign-in settings (when authentication is enabled).
 
@@ -835,6 +836,7 @@ All settings can be overridden via environment variables prefixed with `MCPTUBE_
 | LLM API base URL | provider default | `MCPTUBE_LLM_API_BASE` |
 | Command Code model | `deepseek/deepseek-v4.1-flash` | `MCPTUBE_COMMANDCODE_MODEL` |
 | LLM session ID | generated UUID | `MCPTUBE_LLM_SESSION_ID` |
+| LLM prices for the cost report | public list prices | `MCPTUBE_LLM_PRICE_INPUT`, `MCPTUBE_LLM_PRICE_CACHED_INPUT`, `MCPTUBE_LLM_PRICE_OUTPUT` ([details](#usage-and-cost)) |
 | YouTube cookies file | `cookies.txt` lookup | `MCPTUBE_YTDLP_COOKIES` ([details](#youtube-cookies-optional)) |
 | Embeddings enabled | `false` | `MCPTUBE_EMBEDDING_ENABLED` |
 | Embedding model | `google/embeddinggemma-2` | `MCPTUBE_EMBEDDING_MODEL` |
@@ -913,23 +915,63 @@ An empty or missing cookies file is ignored, so it never breaks yt-dlp.
 
 ### LLM Providers (BYOK)
 
-Set one or more to enable LLM features (wiki building, vision, classification, Q&A and reports from the CLI and dashboard):
+An LLM provider is needed for wiki building, vision, classification, translation, and Q&A and reports from the CLI and dashboard. MCPTube calls it through [LiteLLM](https://docs.litellm.ai/), but it only recognises the four keys below, not every variable LiteLLM supports (`MISTRAL_API_KEY` alone, for example, has no effect). The first one set is used, in this order:
+
+| Key | Model | Status |
+|-----|-------|--------|
+| `COMMANDCODE_API_KEY` | `deepseek/deepseek-v4.1-flash`, or `MCPTUBE_COMMANDCODE_MODEL` | Works, including vision ([details](#command-code-provider-api-goat--pro--max)) |
+| `ANTHROPIC_API_KEY` | `claude-sonnet-4-20250514` (fixed) | Does not work: the model was retired in June 2026 |
+| `OPENAI_API_KEY` | `gpt-4o`, or `MCPTUBE_DEFAULT_MODEL` together with `MCPTUBE_LLM_API_BASE` | Use it with `MCPTUBE_LLM_API_BASE` (see below); `gpt-4o` accepts fewer output tokens than wiki building requests |
+| `GOOGLE_API_KEY` | `gemini-2.0-flash` (fixed) | Does not work: the model was shut down in June 2026 |
+
+To use another provider, leave the keys above it in the table empty; otherwise they take precedence.
+
+#### Other providers (OpenAI-compatible endpoints)
+
+Any service or local server with an OpenAI-compatible API can be used with three variables, in `.env` or in the environment:
 
 ```bash
-export COMMANDCODE_API_KEY="..."
-export ANTHROPIC_API_KEY="sk-ant-..."
-export OPENAI_API_KEY="sk-..."
-export GOOGLE_API_KEY="AI..."
+OPENAI_API_KEY=your_provider_key                      # the key of that provider, not necessarily OpenAI's
+MCPTUBE_LLM_API_BASE=https://openrouter.ai/api/v1     # without /chat/completions
+MCPTUBE_DEFAULT_MODEL=vendor/model-name               # exactly as the provider names it
 ```
 
-The first key found is used, in this order:
+| Provider | `MCPTUBE_LLM_API_BASE` |
+|----------|------------------------|
+| OpenAI | `https://api.openai.com/v1` |
+| OpenRouter | `https://openrouter.ai/api/v1` |
+| Groq | `https://api.groq.com/openai/v1` |
+| Mistral | `https://api.mistral.ai/v1` |
+| Ollama (local) | `http://localhost:11434/v1` |
 
-| Provider | Default model | Override |
-|----------|---------------|----------|
-| Command Code | `deepseek/deepseek-v4.1-flash` | `MCPTUBE_COMMANDCODE_MODEL` |
-| Anthropic | `claude-sonnet-4-20250514` | — |
-| OpenAI | `gpt-4o` | `MCPTUBE_DEFAULT_MODEL`, only with `MCPTUBE_LLM_API_BASE` |
-| Google | `gemini-2.0-flash` | — |
+LiteLLM's [list of supported providers](https://docs.litellm.ai/docs/providers) is a good place to find more. Only those with an OpenAI-compatible endpoint can be used this way; take the base URL and model names from the provider's own documentation.
+
+- **Model requirements**: it must accept a whole video transcript as input, up to 32,768 output tokens, and the `temperature` parameter. Requests outside a model's limits are rejected by the provider.
+- **Model names**: a leading `openai/` is removed before sending the name. If the provider's own name starts with it, write it twice (`openai/openai/gpt-oss-120b`).
+- **Vision**: frame descriptions always request `gpt-4o` with this configuration, whatever `MCPTUBE_DEFAULT_MODEL` says. If the provider does not offer a model with that name, add videos with `--text-only` (or the equivalent option in the dashboard).
+- **Local servers**: set any non-empty `OPENAI_API_KEY`. Ollama's default context may be too small for transcripts; raise it on the server, for example `OLLAMA_CONTEXT_LENGTH=64000`. From the MCPTube container, `localhost` is the container itself: use the address of the host or of the other container.
+
+Restart MCPTube after changing these variables. To check the configuration, run `mcptube ask "What is in my library?"`.
+
+### Usage and Cost
+
+MCPTube records the tokens of every LLM call as reported through LiteLLM, whatever the provider or model, and shows them in the dashboard under **Usage & Cost**. If a provider reports none, they are estimated with LiteLLM's token counter. Calls made before this feature was added, and answers written by your MCP client's own model, are not included.
+
+The cost of each call is taken from the first of these that is available:
+
+1. The cost stated by the provider in its response.
+2. The prices you configure, in USD per million tokens.
+3. LiteLLM's public price list.
+
+If none applies, only tokens are shown until you set the prices:
+
+```bash
+MCPTUBE_LLM_PRICE_INPUT=0.30
+MCPTUBE_LLM_PRICE_CACHED_INPUT=0.006   # optional: the input price is used when unset
+MCPTUBE_LLM_PRICE_OUTPUT=1.20
+```
+
+These figures are only an example; use the ones of your provider. Calls already recorded without a cost are priced too. The result is an estimate: the provider's bill may differ, for example with subscription plans.
 
 ### Command Code Provider API (GOAT / Pro / Max)
 
@@ -958,6 +1000,7 @@ Every LLM call (chat, classification, wiki extraction, vision frame descriptions
 ├── embeddings.db       # Optional local embedding index (SQLite)
 ├── auth.db             # Accounts, sessions, tokens and OIDC links (when auth is used)
 ├── chats.db            # Ask Wiki conversations (SQLite)
+├── usage.db            # Token usage of the LLM calls (SQLite)
 ├── cookies.txt         # Optional YouTube cookies
 ├── models/             # Optional cached embedding model weights
 ├── reports/            # Reports saved from the dashboard (JSON)

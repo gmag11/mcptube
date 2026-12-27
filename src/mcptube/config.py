@@ -127,6 +127,21 @@ class Settings(BaseSettings):
         default=None,
         description="Optional fixed session ID for providers that require session affinity",
     )
+    llm_price_input: float | None = Field(
+        default=None,
+        ge=0,
+        description="LLM price in USD per million input tokens, for the cost report",
+    )
+    llm_price_cached_input: float | None = Field(
+        default=None,
+        ge=0,
+        description="LLM price in USD per million cached input tokens (default: input price)",
+    )
+    llm_price_output: float | None = Field(
+        default=None,
+        ge=0,
+        description="LLM price in USD per million output tokens, for the cost report",
+    )
     ytdlp_cookies: Path | None = Field(
         default=None,
         description="Optional Netscape cookies file for yt-dlp (defaults to ./cookies.txt when non-empty)",

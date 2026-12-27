@@ -9,6 +9,7 @@ from mcptube.ingestion.frames import FrameExtractionError, FrameExtractor
 from mcptube.language import with_language
 from mcptube.llm import LLMClient, LLMError
 from mcptube.models import Video
+from mcptube.usage import tracked
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +65,7 @@ class ReportBuilder:
         self._llm = llm
         self._frames = frame_extractor
 
+    @tracked("report")
     def generate_single(self, video: Video, query: str | None = None) -> Report:
         """Generate an illustrated report for a single video.
 
@@ -89,6 +91,7 @@ class ReportBuilder:
 
         return report
 
+    @tracked("report")
     def generate_multi(
         self, videos: list[Video], query: str, wiki_frames: dict | None = None
     ) -> Report:

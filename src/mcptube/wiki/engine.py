@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from mcptube.language import with_language
 from mcptube.llm import LLMClient, LLMError
 from mcptube.models import Video
+from mcptube.usage import tracked
 from mcptube.wiki.extractor import KnowledgeExtractor
 from mcptube.wiki.models import FrameDescription, WikiPageBase, WikiPageType
 from mcptube.wiki.repository import WikiRepository
@@ -136,6 +137,7 @@ class WikiEngine:
                 candidates[slug] = page
         return list(candidates.values())
 
+    @tracked("ask")
     def ask(
         self,
         question: str,

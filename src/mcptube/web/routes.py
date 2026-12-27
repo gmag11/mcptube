@@ -48,6 +48,7 @@ from mcptube.service import (
     VideoAlreadyExistsError,
     VideoNotFoundError,
 )
+from mcptube.usage import configured_prices, get_usage_store
 from mcptube.wiki.models import (
     ConceptPage,
     EntityPage,
@@ -317,6 +318,11 @@ def _protected(*, mutating: bool = False):
         return wrapper
 
     return decorator
+
+
+def _is_admin(request: Request) -> bool:
+    """Everyone administers an instance without authentication."""
+    return not settings.auth_enabled or request.state.auth.user.is_admin
 
 
 def _chat_owner(request: Request) -> int:
@@ -924,9 +930,6 @@ def register_web_routes(mcp, get_service: Callable[[], McpTubeService]) -> None:
             logger.exception("Embedding reindex failed")
             return _error(f"Reindex failed: {exc}", 500)
 
-    def _can_translate(request: Request) -> bool:
-        return not settings.auth_enabled or request.state.auth.user.is_admin
-
     @mcp.custom_route("/api/wiki/translation", methods=["GET"], include_in_schema=False)
     @_protected()
     async def api_wiki_translation(request: Request) -> Response:
@@ -945,7 +948,7 @@ def register_web_routes(mcp, get_service: Callable[[], McpTubeService]) -> None:
         return JSONResponse({
             "language": settings.language,
             "llm_available": service.llm_available,
-            "allowed": _can_translate(request),
+            "allowed": _is_admin(request),
             "job": job,
             "pending": pending,
         })
@@ -953,7 +956,7 @@ def register_web_routes(mcp, get_service: Callable[[], McpTubeService]) -> None:
     @mcp.custom_route("/api/wiki/translation", methods=["POST"], include_in_schema=False)
     @_protected(mutating=True)
     async def api_wiki_translate(request: Request) -> Response:
-        if not _can_translate(request):
+        if not _is_admin(request):
             return _error("Administrator privileges are required.", 403, "forbidden")
         service = get_service()
         if not service.llm_available:
@@ -1161,6 +1164,21 @@ def register_web_routes(mcp, get_service: Callable[[], McpTubeService]) -> None:
         ):
             return _error("Conversation not found", 404, "not_found")
         return JSONResponse({"status": "deleted", "id": chat_id})
+
+    @mcp.custom_route("/api/usage", methods=["GET"], include_in_schema=False)
+    @_protected()
+    async def api_usage(request: Request) -> Response:
+        if not _is_admin(request):
+            return _error("Administrator privileges are required.", 403, "forbidden")
+        try:
+            days = int(request.query_params.get("days", "30"))
+            utc_offset = int(request.query_params.get("utc_offset", "0"))
+        except ValueError:
+            return _error("'days' and 'utc_offset' must be integers")
+        if not 1 <= days <= 366 or abs(utc_offset) > 14 * 60:
+            return _error("'days' or 'utc_offset' is out of range")
+        report = await run_in_threadpool(get_usage_store().report, days, utc_offset)
+        return JSONResponse({**report, "prices": configured_prices()})
 
     @mcp.custom_route("/api/embeddings", methods=["GET"], include_in_schema=False)
     @_protected()

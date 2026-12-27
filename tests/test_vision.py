@@ -82,7 +82,7 @@ class TestDescribeFrames:
 
 
 class TestDescribeIndividually:
-    @patch("mcptube.ingestion.vision.litellm.completion")
+    @patch("mcptube.usage.litellm.completion")
     def test_describes_each_frame(self, mock_completion, describer, fake_frames):
         mock_completion.return_value = MagicMock(
             choices=[MagicMock(message=MagicMock(content="A slide showing neural network diagram."))]
@@ -95,7 +95,7 @@ class TestDescribeIndividually:
         assert results[0].timestamp == 0.0
         assert "neural network" in results[0].description.lower()
 
-    @patch("mcptube.ingestion.vision.litellm.completion")
+    @patch("mcptube.usage.litellm.completion")
     def test_handles_single_frame_failure(self, mock_completion, describer, fake_frames):
         mock_completion.side_effect = [
             MagicMock(choices=[MagicMock(message=MagicMock(content="Slide 1"))]),
@@ -111,7 +111,7 @@ class TestDescribeIndividually:
 
 
 class TestDescribeSingleFrame:
-    @patch("mcptube.ingestion.vision.litellm.completion")
+    @patch("mcptube.usage.litellm.completion")
     def test_sends_base64_image(self, mock_completion, describer, fake_frames):
         mock_completion.return_value = MagicMock(
             choices=[MagicMock(message=MagicMock(content="Description of frame."))]
@@ -127,7 +127,7 @@ class TestDescribeSingleFrame:
         assert content[1]["type"] == "image_url"
         assert content[1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
 
-    @patch("mcptube.ingestion.vision.litellm.completion")
+    @patch("mcptube.usage.litellm.completion")
     def test_raises_on_api_error(self, mock_completion, describer, fake_frames):
         mock_completion.side_effect = Exception("Connection refused")
         with pytest.raises(LLMError, match="Vision model failed"):
@@ -135,7 +135,7 @@ class TestDescribeSingleFrame:
 
 
 class TestDescribeBatch:
-    @patch("mcptube.ingestion.vision.litellm.completion")
+    @patch("mcptube.usage.litellm.completion")
     def test_batch_describes_all(self, mock_completion, describer, many_fake_frames):
         descriptions = [f"Frame {i} description" for i in range(8)]
         import json
@@ -149,7 +149,7 @@ class TestDescribeBatch:
         assert results[0].description == "Frame 0 description"
         assert results[7].description == "Frame 7 description"
 
-    @patch("mcptube.ingestion.vision.litellm.completion")
+    @patch("mcptube.usage.litellm.completion")
     def test_batch_handles_markdown_fences(self, mock_completion, describer, many_fake_frames):
         import json
         descriptions = [f"Desc {i}" for i in range(8)]
@@ -160,7 +160,7 @@ class TestDescribeBatch:
         assert len(results) == 8
         assert results[0].description == "Desc 0"
 
-    @patch("mcptube.ingestion.vision.litellm.completion")
+    @patch("mcptube.usage.litellm.completion")
     def test_batch_fewer_descriptions_than_frames(self, mock_completion, describer, many_fake_frames):
         import json
         descriptions = ["Only three", "descriptions", "here"]
@@ -173,7 +173,7 @@ class TestDescribeBatch:
         assert results[3].description == "(description unavailable)"
 
     @patch.object(VisionDescriber, "_describe_individually")
-    @patch("mcptube.ingestion.vision.litellm.completion")
+    @patch("mcptube.usage.litellm.completion")
     def test_batch_falls_back_to_individual(self, mock_completion, mock_individual, describer, many_fake_frames):
         mock_completion.side_effect = Exception("Batch failed")
         mock_individual.return_value = [

@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 
 from mcptube.language import with_language
 from mcptube.llm import LLMClient, LLMError
+from mcptube.usage import tracked
 from mcptube.wiki.models import (
     ConceptPage,
     EntityPage,
@@ -63,6 +64,7 @@ Return ONLY the overview text. No markdown formatting, no headers."""
         self._repo = repo
         self._llm = llm
 
+    @tracked("wiki")
     def update_wiki(self, extracted: dict) -> dict:
         """Merge extracted pages into the wiki.
 

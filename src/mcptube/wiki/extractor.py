@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from mcptube.language import output_language, with_language
 from mcptube.llm import LLMClient, LLMError
 from mcptube.models import Video
+from mcptube.usage import tracked
 from mcptube.wiki.models import (
     ConceptPage,
     EntityCategory,
@@ -109,6 +110,7 @@ Guidelines:
     def __init__(self, llm: LLMClient) -> None:
         self._llm = llm
 
+    @tracked("wiki")
     def extract(
         self,
         video: Video,

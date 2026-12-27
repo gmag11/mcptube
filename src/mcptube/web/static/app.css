@@ -967,3 +967,24 @@ tbody th { font-weight: 600; }
 .settings-body { display: grid; gap: 14px; }
 .notice { padding: 12px 14px; border: 1px solid #FCD34D; border-radius: var(--radius-md); background: #FFFBEB; color: #78350F; font-size: 0.8125rem; line-height: 1.55; }
 .task-progress { inline-size: 100%; accent-color: var(--color-indigo-600); }
+
+/* Usage & cost */
+.usage-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
+.usage-page .grid-stats { margin: 0; }
+.usage-page .panel-title { margin-block-end: 14px; }
+.usage-chart { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; margin-block-end: 16px; border-radius: var(--radius-md); }
+.usage-axis { display: flex; flex-direction: column; justify-content: space-between; block-size: 200px; margin-block: -0.5em; color: var(--color-slate-500); font-size: 0.6875rem; line-height: 1; text-align: end; font-variant-numeric: tabular-nums; box-sizing: content-box; padding-block-end: 1em; }
+.usage-plot { position: relative; display: flex; block-size: 200px; border-block-end: 1px solid var(--color-slate-300); background: linear-gradient(var(--color-border), var(--color-border)) 0 0 / 100% 1px no-repeat, linear-gradient(var(--color-border), var(--color-border)) 0 50% / 100% 1px no-repeat; }
+.usage-slot { display: flex; align-items: flex-end; justify-content: center; flex: 1; min-inline-size: 0; padding-inline: 1px; }
+.usage-slot.is-active { background: rgb(79 70 229 / 0.07); }
+.usage-bar { inline-size: 100%; max-inline-size: 24px; border-radius: 4px 4px 0 0; background: var(--color-indigo-600); }
+.usage-labels { grid-column: 2; display: flex; block-size: 1.4em; margin-block-start: 6px; color: var(--color-slate-500); font-size: 0.6875rem; }
+.usage-labels > span { flex: 1; min-inline-size: 0; display: flex; justify-content: center; }
+.usage-labels > span > span { white-space: nowrap; }
+.usage-tooltip { position: absolute; inset-block-end: calc(100% - 44px); translate: -50% 0; z-index: 2; display: grid; gap: 2px; inline-size: max-content; max-inline-size: min(280px, 90%); padding: 8px 10px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); box-shadow: 0 6px 18px rgb(15 23 42 / 0.12); color: var(--color-slate-600); font-size: 0.6875rem; pointer-events: none; }
+.usage-tooltip[hidden] { display: none; }
+.usage-tooltip strong { color: var(--color-ink-900); font-size: 0.875rem; }
+.usage-table :is(td, thead th:not(:first-child)) { font-variant-numeric: tabular-nums; }
+@media (max-width: 520px) {
+  .usage-labels .is-minor { display: none; }
+}

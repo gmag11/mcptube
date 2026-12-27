@@ -81,7 +81,7 @@ class TestVisionCommandCode:
         llm._session_id = "session-abc"
         with patch.dict("os.environ", {"COMMANDCODE_API_KEY": "cc-test"}, clear=True):
             describer = VisionDescriber(llm)
-            with patch("mcptube.ingestion.vision.litellm.completion") as mock_completion:
+            with patch("mcptube.usage.litellm.completion") as mock_completion:
                 mock_completion.return_value = MagicMock(
                     choices=[MagicMock(message=MagicMock(content="Frame description."))]
                 )

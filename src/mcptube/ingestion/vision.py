@@ -5,8 +5,6 @@ import logging
 from pathlib import Path
 from typing import ClassVar
 
-import litellm
-
 from mcptube.config import settings
 from mcptube.language import with_language
 from mcptube.llm import (
@@ -14,6 +12,7 @@ from mcptube.llm import (
     LLMError,
     provider_completion_kwargs,
 )
+from mcptube.usage import completion, tracked
 from mcptube.wiki.models import FrameDescription
 
 logger = logging.getLogger(__name__)
@@ -58,6 +57,7 @@ Return ONLY the JSON array. No markdown, no explanation."""
         session_id = getattr(llm, "_session_id", None)
         self._session_id = session_id if isinstance(session_id, str) else None
 
+    @tracked("vision")
     def describe_frames(self, frames: list[dict]) -> list[FrameDescription]:
         """Describe a list of scene-change frames using vision model.
 
@@ -109,7 +109,7 @@ Return ONLY the JSON array. No markdown, no explanation."""
         mime = "image/jpeg"
 
         try:
-            response = litellm.completion(
+            response = completion(
                 model=self._model,
                 messages=[{
                     "role": "user",
@@ -147,7 +147,7 @@ Return ONLY the JSON array. No markdown, no explanation."""
             })
 
         try:
-            response = litellm.completion(
+            response = completion(
                 model=self._model,
                 messages=[{"role": "user", "content": content}],
                 temperature=0.2,

@@ -11,6 +11,7 @@ import litellm
 
 from mcptube.config import settings
 from mcptube.language import with_language
+from mcptube.usage import completion, tracked
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +130,7 @@ class LLMClient:
         """Check if any LLM provider is configured."""
         return any(_env_value(key) for key in self._KEY_TO_MODEL)
 
+    @tracked("classification")
     def classify(self, title: str, description: str, channel: str) -> list[str]:
         """Classify a video into tags based on metadata.
 
@@ -192,7 +194,7 @@ class LLMClient:
                 + ", ".join(self._KEY_TO_MODEL.keys())
             )
         try:
-            response = litellm.completion(
+            response = completion(
                 model=self._model,
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.2,

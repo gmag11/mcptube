@@ -576,6 +576,7 @@
       discovery: "Discovery",
       account: "Account",
       settings: "Settings",
+      usage: "Usage & Cost",
     };
     $$(".nav-link").forEach((link) => {
       if (link.dataset.route === active) link.setAttribute("aria-current", "page");
@@ -605,6 +606,7 @@
     const first = route.segments[0] || "overview";
     try {
       if (first === "account") await renderAccount(token);
+      else if (first === "usage") await renderUsage(token, route);
       else if (first === "settings") await renderSettings(token);
       else if (first === "overview") await renderOverview(token);
       else if (first === "search") await renderSearch(token, route);
@@ -2354,6 +2356,174 @@
     });
 
     renderResults();
+  }
+
+  // --- Usage & cost ---
+
+  const OPERATION_LABELS = {
+    ask: "Ask Wiki",
+    classification: "Video classification",
+    discovery: "Discovery",
+    report: "Reports",
+    translation: "Wiki translation",
+    vision: "Frame descriptions",
+    wiki: "Wiki building",
+    other: "Other",
+  };
+
+  function fmtCost(value) {
+    if (value === null || value === undefined) return "—";
+    if (value > 0 && value < 0.0001) return "<$0.0001";
+    const digits = value === 0 || value >= 1 ? 2 : 4;
+    return `$${value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: digits })}`;
+  }
+
+  function fmtCompact(value) {
+    return Number(value || 0).toLocaleString("en-US", { notation: "compact", maximumFractionDigits: 1 });
+  }
+
+  function niceCeiling(value) {
+    const magnitude = 10 ** Math.floor(Math.log10(value));
+    return [1, 2, 4, 5, 10].map((step) => step * magnitude).find((step) => step >= value * 0.9999);
+  }
+
+  async function renderUsage(token, route) {
+    const ranges = [["7", "7 days"], ["30", "30 days"], ["90", "90 days"], ["365", "12 months"]];
+    const days = ranges.some(([value]) => value === route.params.get("days")) ? route.params.get("days") : "30";
+    const data = await api(`/api/usage?days=${days}&utc_offset=${-new Date().getTimezoneOffset()}`);
+    if (token !== state.renderToken) return;
+    const { totals, periods, prices } = data;
+    const monthly = data.unit === "month";
+    const byCost = totals.cost !== null;
+    const cachedShare = totals.input_tokens ? Math.round((100 * totals.cached_tokens) / totals.input_tokens) : 0;
+    const valueOf = (item) => (byCost ? item.cost || 0 : item.input_tokens + item.output_tokens);
+    const showValue = (value) => (byCost ? fmtCost(value) : fmtCompact(value));
+    const periodLabel = (name, long = false) => {
+      const [year, month, day] = name.split("-").map(Number);
+      return new Date(year, month - 1, day || 1).toLocaleDateString("en-US", monthly
+        ? { month: "short", year: "numeric" }
+        : { month: "short", day: "numeric", ...(long ? { weekday: "short", year: "numeric" } : {}) });
+    };
+
+    const table = (caption, heading, items, label) => `
+      <div class="table-wrapper responsive-table" tabindex="0" role="region" aria-label="${esc(caption)}">
+        <table class="usage-table">
+          <caption class="sr-only">${esc(caption)}</caption>
+          <thead><tr><th scope="col">${esc(heading)}</th><th scope="col">Calls</th><th scope="col">Input</th><th scope="col">From cache</th><th scope="col">Output</th><th scope="col">Cost</th></tr></thead>
+          <tbody>${items.map((item) => `
+            <tr>
+              <th scope="row">${esc(label(item.name))}</th>
+              <td data-label="Calls">${fmtNumber(item.calls)}</td>
+              <td data-label="Input">${fmtNumber(item.input_tokens)}</td>
+              <td data-label="From cache">${fmtNumber(item.cached_tokens)}</td>
+              <td data-label="Output">${fmtNumber(item.output_tokens)}</td>
+              <td data-label="Cost">${esc(fmtCost(item.cost))}${item.cost !== null && item.unpriced_calls ? " *" : ""}</td>
+            </tr>`).join("")}</tbody>
+        </table>
+      </div>`;
+
+    const priceNote = totals.unpriced_calls
+      ? `<p class="notice"><strong>${byCost ? `The cost is incomplete: ${fmtNumber(totals.unpriced_calls)} of ${fmtNumber(totals.calls)} calls have no known price.` : "The price of your model is not known, so only tokens are shown."}</strong> Set <span class="cell-mono">MCPTUBE_LLM_PRICE_INPUT</span>, <span class="cell-mono">MCPTUBE_LLM_PRICE_CACHED_INPUT</span> and <span class="cell-mono">MCPTUBE_LLM_PRICE_OUTPUT</span> (USD per million tokens) and restart MCPTube. Calls already recorded will be priced too.</p>`
+      : "";
+    const priceSource = prices.input_price !== null
+      ? `Configured prices per million tokens: ${fmtCost(prices.input_price)} input, ${fmtCost(prices.cached_price)} cached input, ${fmtCost(prices.output_price)} output.`
+      : "Costs come from the provider or from public list prices.";
+
+    const top = niceCeiling(Math.max(...periods.map(valueOf)) || 1);
+    const labelEvery = Math.ceil(periods.length / 8);
+    const body = !totals.calls
+      ? `<section class="panel panel-pad empty-state"><strong>No LLM calls in this period</strong><p>${data.recorded_since ? "Choose a longer period to see earlier calls." : "Calls are recorded from this version on. Earlier usage is not available."}</p></section>`
+      : `
+        ${priceNote}
+        <section class="grid grid-stats" aria-label="Totals">
+          <article class="panel stat-card"><p class="stat-label">ESTIMATED COST</p><p class="stat-value">${esc(fmtCost(totals.cost))}</p><p class="stat-hint">${fmtNumber(totals.calls)} LLM call${totals.calls === 1 ? "" : "s"}</p></article>
+          <article class="panel stat-card"><p class="stat-label">INPUT TOKENS</p><p class="stat-value">${fmtCompact(totals.input_tokens)}</p><p class="stat-hint">Including cached tokens</p></article>
+          <article class="panel stat-card"><p class="stat-label">FROM CACHE</p><p class="stat-value">${fmtCompact(totals.cached_tokens)}</p><p class="stat-hint">${cachedShare}% of input tokens</p></article>
+          <article class="panel stat-card"><p class="stat-label">OUTPUT TOKENS</p><p class="stat-value">${fmtCompact(totals.output_tokens)}</p><p class="stat-hint">Including reasoning tokens</p></article>
+        </section>
+        <section class="panel panel-pad" aria-labelledby="usage-chart-heading">
+          <h2 class="panel-title" id="usage-chart-heading">${byCost ? "Cost" : "Tokens"} per ${data.unit}</h2>
+          <div class="usage-chart" id="usage-chart" tabindex="0" role="group" aria-label="${byCost ? "Cost" : "Tokens"} per ${data.unit}. Use the arrow keys to read each ${data.unit}.">
+            <div class="usage-axis" aria-hidden="true">${[1, 0.5, 0].map((part) => `<span>${esc(part ? showValue(top * part) : "0")}</span>`).join("")}</div>
+            <div class="usage-plot" id="usage-plot">
+              ${periods.map((item) => `<div class="usage-slot"><div class="usage-bar" style="block-size:${(100 * valueOf(item)) / top}%"></div></div>`).join("")}
+              <div class="usage-tooltip" id="usage-tooltip" role="status" hidden></div>
+            </div>
+            <div class="usage-labels" aria-hidden="true">${periods.map((item, index) => {
+              const fromEnd = periods.length - 1 - index;
+              const label = monthly ? periodLabel(item.name).split(" ")[0] : periodLabel(item.name);
+              return `<span>${fromEnd % labelEvery === 0 ? `<span class="${(fromEnd / labelEvery) % 2 ? "is-minor" : ""}">${esc(label)}</span>` : ""}</span>`;
+            }).join("")}</div>
+          </div>
+          <details class="details"><summary>View as table</summary>${table(`Usage per ${data.unit}`, monthly ? "Month" : "Day", periods.filter((item) => item.calls).reverse(), (name) => periodLabel(name, true))}</details>
+        </section>
+        <section class="panel panel-pad" aria-labelledby="usage-operations-heading">
+          <h2 class="panel-title" id="usage-operations-heading">By use</h2>
+          ${table("Usage by use", "Use", data.operations, (name) => OPERATION_LABELS[name] || name)}
+        </section>
+        <section class="panel panel-pad" aria-labelledby="usage-models-heading">
+          <h2 class="panel-title" id="usage-models-heading">By model</h2>
+          ${table("Usage by model", "Model", data.models, (name) => name)}
+        </section>
+        <p class="panel-subtitle">${esc(priceSource)} This is an estimate: your provider's bill may differ, for example with subscription plans. Recorded since ${esc(fmtDate(data.recorded_since))}.${byCost && totals.unpriced_calls ? " * Includes calls without a known price." : ""}</p>`;
+
+    main.innerHTML = `
+      ${pageHeader({ title: "Usage & Cost", subtitle: "LLM calls made by this server. Answers written by your MCP client's own model are not included." })}
+      <div class="usage-page">
+        <div class="chip-row" role="group" aria-label="Period">
+          ${ranges.map(([value, label]) => `<button type="button" class="filter-chip" data-days="${value}" aria-pressed="${String(value === days)}">${label}</button>`).join("")}
+        </div>
+        ${body}
+      </div>`;
+
+    $$("[data-days]").forEach((button) => {
+      button.addEventListener("click", () => navigate(hashFor("usage", { days: button.dataset.days })));
+    });
+
+    const chart = $("#usage-chart");
+    if (!chart) return;
+    const plot = $("#usage-plot");
+    const tooltip = $("#usage-tooltip");
+    const slots = $$(".usage-slot", plot);
+    let active = -1;
+
+    function select(index) {
+      slots[active]?.classList.remove("is-active");
+      active = index;
+      tooltip.hidden = index < 0;
+      if (index < 0) return;
+      slots[index].classList.add("is-active");
+      const item = periods[index];
+      const lines = [
+        ["strong", showValue(valueOf(item))],
+        ["span", periodLabel(item.name, true)],
+        ["span", `${fmtNumber(item.calls)} call${item.calls === 1 ? "" : "s"} · ${fmtCompact(item.input_tokens)} in (${fmtCompact(item.cached_tokens)} cached) · ${fmtCompact(item.output_tokens)} out`],
+      ];
+      tooltip.replaceChildren(...lines.map(([tag, text]) => {
+        const node = document.createElement(tag);
+        node.textContent = text;
+        return node;
+      }));
+      const center = slots[index].offsetLeft + slots[index].offsetWidth / 2;
+      const half = tooltip.offsetWidth / 2;
+      tooltip.style.insetInlineStart = `${Math.max(half, Math.min(plot.clientWidth - half, center))}px`;
+    }
+
+    plot.addEventListener("pointermove", (event) => {
+      const box = plot.getBoundingClientRect();
+      const index = Math.floor(((event.clientX - box.left) / box.width) * slots.length);
+      if (index !== active && index >= 0 && index < slots.length) select(index);
+    });
+    plot.addEventListener("pointerleave", () => select(-1));
+    chart.addEventListener("focus", () => { if (chart.matches(":focus-visible")) select(slots.length - 1); });
+    chart.addEventListener("blur", () => select(-1));
+    chart.addEventListener("keydown", (event) => {
+      const last = slots.length - 1;
+      const target = { ArrowLeft: Math.max(0, active - 1), ArrowRight: Math.min(last, active + 1), Home: 0, End: last }[event.key];
+      if (target === undefined) return;
+      event.preventDefault();
+      select(target);
+    });
   }
 
   // --- Settings ---

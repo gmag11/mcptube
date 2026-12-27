@@ -221,3 +221,13 @@ def service(sqlite_repo, mock_extractor, mock_frames, mock_llm, tmp_path):
         llm_client=mock_llm,
         wiki_engine=wiki_engine,
     )
+
+
+@pytest.fixture(autouse=True)
+def _isolated_usage(tmp_path_factory, monkeypatch):
+    """Keep fake LLM calls out of the user's real usage records."""
+    from mcptube import usage
+
+    store = usage.UsageStore(tmp_path_factory.mktemp("usage") / "usage.db")
+    monkeypatch.setattr(usage, "get_usage_store", lambda: store)
+    return store

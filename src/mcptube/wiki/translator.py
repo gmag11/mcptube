@@ -11,6 +11,7 @@ from typing import NamedTuple
 
 from mcptube.language import output_language, with_language
 from mcptube.llm import LLMClient, LLMError
+from mcptube.usage import tracked
 from mcptube.wiki.models import EntityPage, VideoContribution, VideoPage, WikiPageBase
 from mcptube.wiki.repository import WikiRepository
 
@@ -231,6 +232,7 @@ class WikiTranslator:
 
     # --- Translating ---
 
+    @tracked("translation")
     def _translate_texts(self, texts: list[str]) -> list[str]:
         if not texts:
             return []

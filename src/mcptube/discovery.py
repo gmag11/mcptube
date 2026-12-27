@@ -7,6 +7,7 @@ import yt_dlp
 
 from mcptube.language import with_language
 from mcptube.llm import LLMClient, LLMError
+from mcptube.usage import tracked
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +108,7 @@ class VideoDiscovery:
             logger.warning("YouTube search failed: %s", e)
             return []
 
+    @tracked("discovery")
     def _filter_and_cluster(
         self, topic: str, videos: list[DiscoveredVideo]
     ) -> DiscoveryResult:
