@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import stat
 import time
 from datetime import UTC, datetime, timedelta
 from typing import ClassVar
@@ -562,7 +563,12 @@ class TestOidcMcpTokenLifetime:
         client, tokens = self._sign_in(start())
         assert any(path.is_file() for path in home.rglob("*"))
 
+        for path in home.rglob("*"):
+            path.chmod(0o755)  # as left by earlier versions
         restarted = start()
+        for path in (home / "oauth-proxy", *(home / "oauth-proxy").rglob("*")):
+            expected = 0o700 if path.is_dir() else 0o600
+            assert stat.S_IMODE(path.stat().st_mode) == expected, path
         assert asyncio.run(restarted.verify_token(tokens.access_token)) is not None
         assert (
             asyncio.run(

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Any
 
+import fastmcp
 import httpx
 from fastmcp.server.auth import AccessToken, MultiAuth, TokenVerifier
 from fastmcp.server.auth.oidc_proxy import OIDCProxy
@@ -30,6 +32,21 @@ def _scopes(config: Settings) -> list[str]:
     return [
         scope for scope in config.oidc_scopes.split() if scope != OFFLINE_ACCESS_SCOPE
     ]
+
+
+def _restrict_oauth_storage(root: Path) -> None:
+    """Make FastMCP's on-disk OAuth state accessible to the owner only.
+
+    FastMCP creates its directories with the process umask (usually 755). Closing
+    the root also protects any directory it creates below it later on.
+    """
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        root.chmod(0o700)
+        for path in root.rglob("*"):
+            path.chmod(0o700 if path.is_dir() else 0o600)
+    except OSError as exc:
+        logger.warning("Could not restrict permissions of %s: %s", root, exc)
 
 
 class PersonalAccessTokenVerifier(TokenVerifier):
@@ -159,6 +176,8 @@ def build_auth_provider(
     assert cfg.oidc_issuer_url and cfg.oidc_client_id and cfg.oidc_client_secret
     assert cfg.public_origin()
     issuer = cfg.oidc_issuer_url.rstrip("/")
+    if client_storage is None:
+        _restrict_oauth_storage(fastmcp.settings.home / "oauth-proxy")
     try:
         oidc_proxy = LinkedOIDCProxy(
             store=store,

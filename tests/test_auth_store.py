@@ -415,3 +415,12 @@ class TestAdminAndSettings:
         assert service_store.get_setting("local_login_enabled") == "0"
         bad = runner.invoke(cli.app, ["auth", "set-local-login", "maybe"])
         assert bad.exit_code == 1
+
+
+def test_auth_database_is_private_even_if_created_by_older_version(tmp_path):
+    path = tmp_path / "auth.db"
+    AuthStore(path)
+    assert path.stat().st_mode & 0o777 == 0o600
+    path.chmod(0o644)
+    AuthStore(path).create_user("alice", "password-123")
+    assert path.stat().st_mode & 0o777 == 0o600

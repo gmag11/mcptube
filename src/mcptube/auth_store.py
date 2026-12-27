@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import logging
 import os
 import re
 import secrets
@@ -14,6 +15,8 @@ from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 PASSWORD_MIN_LENGTH = 8
 SCRYPT_N = 2**14
@@ -252,7 +255,17 @@ class AuthStore:
     def __init__(self, db_path: Path) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._restrict_permissions()
         self._initialize()
+
+    def _restrict_permissions(self) -> None:
+        """Keep credentials readable by the owner only, also for existing files."""
+        # SQLite gives its journal/WAL files the permissions of the database.
+        try:
+            self.db_path.touch(mode=0o600)
+            self.db_path.chmod(0o600)
+        except OSError as exc:
+            logger.warning("Could not restrict permissions of %s: %s", self.db_path, exc)
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=10.0)
