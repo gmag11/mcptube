@@ -160,17 +160,37 @@ class TestDescribeBatch:
         assert len(results) == 8
         assert results[0].description == "Desc 0"
 
+    @patch.object(VisionDescriber, "_describe_individually")
     @patch("mcptube.usage.litellm.completion")
-    def test_batch_fewer_descriptions_than_frames(self, mock_completion, describer, many_fake_frames):
-        import json
-        descriptions = ["Only three", "descriptions", "here"]
+    def test_batch_with_missing_descriptions_is_repeated_one_by_one(
+        self, mock_completion, mock_individual, describer, many_fake_frames
+    ):
         mock_completion.return_value = MagicMock(
-            choices=[MagicMock(message=MagicMock(content=json.dumps(descriptions)))]
+            choices=[MagicMock(message=MagicMock(content='["Only", "three", "here"]'))]
         )
-        results = describer._describe_batch(many_fake_frames)
-        assert len(results) == 8
-        assert results[0].description == "Only three"
-        assert results[3].description == "(description unavailable)"
+        assert describer._describe_batch(many_fake_frames) is mock_individual.return_value
+        mock_individual.assert_called_once_with(many_fake_frames)
+
+    def test_many_frames_are_sent_in_small_batches_and_kept_in_order(self, describer, tmp_path):
+        frames = []
+        for index in range(25):
+            path = tmp_path / f"scene_{index:04d}.jpg"
+            path.write_bytes(b"jpg")
+            frames.append({"path": path, "timestamp": float(index), "index": index})
+        sizes, progress = [], []
+
+        def describe(batch):
+            sizes.append(len(batch))
+            return [
+                FrameDescription(filename=f["path"].name, timestamp=f["timestamp"], description="d")
+                for f in batch
+            ]
+
+        with patch.object(describer, "_describe_batch", side_effect=describe):
+            results = describer.describe_frames(frames, lambda *args: progress.append(args))
+        assert sorted(sizes) == [5, 10, 10]
+        assert [r.timestamp for r in results] == [float(i) for i in range(25)]
+        assert progress[-1] == (25, 25)
 
     @patch.object(VisionDescriber, "_describe_individually")
     @patch("mcptube.usage.litellm.completion")

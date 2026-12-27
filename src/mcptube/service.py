@@ -7,6 +7,7 @@ from pathlib import Path
 from mcptube.chat_store import ChatStore
 from mcptube.config import settings
 from mcptube.ingestion.frames import FrameExtractor
+from mcptube.ingestion.queue import IngestionQueue
 from mcptube.ingestion.youtube import YouTubeExtractor
 from mcptube.llm import LLMClient, LLMError
 from mcptube.models import Video
@@ -67,6 +68,7 @@ class McpTubeService:
         self._scene_extractor = scene_extractor or SceneFrameExtractor()
         self._vision_describer = vision_describer or VisionDescriber(self._llm)
         self.translation_job = TranslationJob()
+        self.ingestion_queue = IngestionQueue(self._add_queued_video)
         self.chats = ChatStore(settings.data_dir / "chats.db")
         self._report_store = report_store or ReportStore(settings.data_dir / "reports")
 
@@ -81,7 +83,12 @@ class McpTubeService:
 
     # --- Video ingestion ---
 
-    def add_video(self, url: str, text_only: bool = False) -> Video:
+    def add_video(
+        self,
+        url: str,
+        text_only: bool = False,
+        on_progress: Callable[..., None] | None = None,
+    ) -> Video:
         """Ingest a YouTube video into the library and wiki.
 
         Extracts metadata and transcript, persists to storage,
@@ -90,6 +97,7 @@ class McpTubeService:
         Args:
             url: YouTube video URL in any standard format.
             text_only: If True, skip vision frame analysis.
+            on_progress: Called with the stage, the units done, the total and the title.
 
         Returns:
             The ingested Video model.
@@ -106,8 +114,14 @@ class McpTubeService:
                 "Use remove_video() first to re-ingest."
             )
 
+        def progress(stage: str, done: int = 0, total: int = 0, title: str | None = None) -> None:
+            if on_progress:
+                on_progress(stage, done, total, title)
+
         logger.info("Ingesting video: %s", url)
+        progress("transcript")
         video = self._extractor.extract(url)
+        progress("transcript", title=video.title)
         self._repo.save(video)
 
         # Auto-classify if LLM is available
@@ -126,12 +140,18 @@ class McpTubeService:
                 frame_descriptions = None
                 if not text_only:
                     try:
+                        progress("frames")
                         frames = self._scene_extractor.extract_scene_frames(video.video_id)
-                        frame_descriptions = self._vision_describer.describe_frames(frames)
+                        progress("vision", 0, len(frames))
+                        frame_descriptions = self._vision_describer.describe_frames(
+                            frames,
+                            on_progress=lambda done, total: progress("vision", done, total),
+                        )
                         logger.info("Vision: described %d frames", len(frame_descriptions))
                     except (SceneFrameError, LLMError) as e:
                         logger.warning("Vision pipeline failed, continuing text-only: %s", e)
 
+                progress("wiki")
                 stats = self._wiki.ingest_video(video, frame_descriptions=frame_descriptions, text_only=text_only)
                 logger.info("Wiki ingest: %s", stats)
             except LLMError as e:
@@ -140,6 +160,19 @@ class McpTubeService:
 
         logger.info("Video added: %s — %s", video.video_id, video.title)
         return video
+
+    def _add_queued_video(
+        self, url: str, text_only: bool, on_progress: Callable[..., None]
+    ) -> str | None:
+        """Add a video from the queue, returning a warning if its wiki could not be built."""
+        video = self.add_video(url, text_only=text_only, on_progress=on_progress)
+        if self._wiki and self._wiki.get_page(f"video-{video.video_id}"):
+            return None
+        reason = "see the server log" if self._llm.available else "no LLM provider is configured"
+        return (
+            f"The video was saved, but its wiki pages could not be built: {reason}. "
+            "Remove it and add it again to retry."
+        )
 
     # --- Video management ---
 

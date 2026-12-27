@@ -2,6 +2,9 @@
 
 import base64
 import logging
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextvars import copy_context
 from pathlib import Path
 from typing import ClassVar
 
@@ -32,6 +35,11 @@ class VisionDescriber:
         "GOOGLE_API_KEY": "gemini/gemini-2.0-flash",
     }
 
+    # Providers limit the images or the size of a request: 32 frames were accepted and
+    # 50 rejected in practice. Small batches also make a failure cheaper to retry.
+    _BATCH_SIZE = 10
+    _WORKERS = 3
+
     _FRAME_PROMPT = """Describe this video frame concisely in 1-3 sentences.
 Focus on what is visually significant:
 - Slides or text on screen: transcribe key text
@@ -46,7 +54,7 @@ Be factual and specific. No speculation."""
 provide a concise 1-3 sentence description focusing on visually significant content
 (slides, code, diagrams, demos, people presenting).
 
-Respond with a JSON array of descriptions in the same order as the frames.
+Respond with a JSON array with exactly one description per frame, in the same order.
 Example: ["Frame shows a title slide reading 'Introduction to LLMs'", "Presenter at whiteboard drawing transformer architecture"]
 
 Return ONLY the JSON array. No markdown, no explanation."""
@@ -58,11 +66,14 @@ Return ONLY the JSON array. No markdown, no explanation."""
         self._session_id = session_id if isinstance(session_id, str) else None
 
     @tracked("vision")
-    def describe_frames(self, frames: list[dict]) -> list[FrameDescription]:
+    def describe_frames(
+        self, frames: list[dict], on_progress: Callable[[int, int], None] | None = None
+    ) -> list[FrameDescription]:
         """Describe a list of scene-change frames using vision model.
 
         Args:
             frames: List of dicts with keys: "path" (Path), "timestamp" (float), "index" (int)
+            on_progress: Called with the number of frames described and the total.
 
         Returns:
             List of FrameDescription models.
@@ -80,8 +91,24 @@ Return ONLY the JSON array. No markdown, no explanation."""
         # For larger batches, use batch mode to save cost
         if len(frames) <= 5:
             return self._describe_individually(frames)
-        else:
-            return self._describe_batch(frames)
+        batches = [
+            frames[start : start + self._BATCH_SIZE]
+            for start in range(0, len(frames), self._BATCH_SIZE)
+        ]
+        done = 0
+        with ThreadPoolExecutor(max_workers=self._WORKERS) as pool:
+            # Each task needs its own copy of the context, which tells what the tokens are for.
+            futures = {
+                pool.submit(copy_context().run, self._describe_batch, batch): index
+                for index, batch in enumerate(batches)
+            }
+            described: dict[int, list[FrameDescription]] = {}
+            for future in as_completed(futures):
+                described[futures[future]] = future.result()
+                done += len(batches[futures[future]])
+                if on_progress:
+                    on_progress(done, len(frames))
+        return [item for index in range(len(batches)) for item in described[index]]
 
     def _describe_individually(self, frames: list[dict]) -> list[FrameDescription]:
         """Describe each frame with a separate vision call."""
@@ -137,7 +164,8 @@ Return ONLY the JSON array. No markdown, no explanation."""
 
         # Build content array with all images
         content = [{"type": "text", "text": with_language(self._BATCH_PROMPT)}]
-        for frame in frames:
+        for number, frame in enumerate(frames, 1):
+            content.append({"type": "text", "text": f"Frame {number} of {len(frames)}:"})
             b64 = base64.b64encode(frame["path"].read_bytes()).decode()
             content.append({
                 "type": "image_url",
@@ -161,10 +189,12 @@ Return ONLY the JSON array. No markdown, no explanation."""
             if text.startswith("```"):
                 text = text.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
             descs = json.loads(text)
+            if not isinstance(descs, list) or len(descs) != len(frames):
+                # Which frame is missing is unknown, so none can be matched safely.
+                raise ValueError("the number of descriptions does not match the frames")
 
             descriptions = []
-            for i, frame in enumerate(frames):
-                desc = descs[i] if i < len(descs) else "(description unavailable)"
+            for frame, desc in zip(frames, descs, strict=True):
                 descriptions.append(FrameDescription(
                     filename=frame["path"].name,
                     timestamp=frame["timestamp"],

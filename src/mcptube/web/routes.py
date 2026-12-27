@@ -40,7 +40,8 @@ from mcptube.chat_store import LOCAL_OWNER
 from mcptube.config import settings
 from mcptube.embeddings import EmbeddingError
 from mcptube.ingestion.frames import FrameExtractionError
-from mcptube.ingestion.youtube import ExtractionError
+from mcptube.ingestion.queue import AlreadyQueuedError
+from mcptube.ingestion.youtube import ExtractionError, YouTubeExtractor
 from mcptube.llm import LLMError
 from mcptube.oidc import OIDCClient, OIDCError
 from mcptube.service import (
@@ -830,6 +831,20 @@ def register_web_routes(mcp, get_service: Callable[[], McpTubeService]) -> None:
             return _error("A YouTube URL is required")
         text_only = bool(body.get("text_only", False))
         service = get_service()
+        if body.get("background") is True:
+            try:
+                video_id = YouTubeExtractor.parse_video_id(url)
+                try:
+                    await run_in_threadpool(service.get_info, video_id)
+                except VideoNotFoundError:
+                    return JSONResponse(
+                        {"job": service.ingestion_queue.add(url, text_only)}, status_code=202
+                    )
+                return _error(f"Video already in library: {video_id}", 409, "already_exists")
+            except AlreadyQueuedError as exc:
+                return _error(str(exc), 409, "already_queued")
+            except ExtractionError as exc:
+                return _error(str(exc), 422, "extraction_failed")
         try:
             video = await run_in_threadpool(service.add_video, url, text_only=text_only)
         except VideoAlreadyExistsError as exc:
@@ -849,6 +864,15 @@ def register_web_routes(mcp, get_service: Callable[[], McpTubeService]) -> None:
             chunks_by_video=embeddings["chunks_by_video"],
         )
         return JSONResponse({"video": summary}, status_code=201)
+
+    @mcp.custom_route("/api/tasks", methods=["GET"], include_in_schema=False)
+    @_protected()
+    async def api_tasks(request: Request) -> Response:
+        service = get_service()
+        return JSONResponse({
+            "videos": service.ingestion_queue.list(),
+            "translation": service.translation_job.state,
+        })
 
     @mcp.custom_route("/api/videos/{video_id}", methods=["GET"], include_in_schema=False)
     @_protected()

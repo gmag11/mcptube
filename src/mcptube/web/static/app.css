@@ -784,6 +784,19 @@ tbody th { font-weight: 600; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-block-start: 4px; flex-wrap: wrap; }
 #add-video-form { display: flex; flex-direction: column; gap: 14px; }
 
+/* Background tasks */
+.task-panel { position: fixed; inset-block-end: 24px; inset-inline-end: 24px; z-index: 50; inline-size: min(320px, calc(100vw - 32px)); max-block-size: 45vh; overflow-y: auto; border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: var(--shadow-float); }
+.task-panel[hidden] { display: none; }
+.task-list { margin: 0; padding: 0; list-style: none; }
+.task { display: grid; gap: 6px; padding: 12px 14px; }
+.task + .task { border-block-start: 1px solid var(--color-border); }
+.task-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.task-title { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow-wrap: anywhere; font-size: 0.75rem; font-weight: 600; }
+.task-detail { color: var(--color-slate-500); font-size: 0.6875rem; line-height: 1.45; }
+.task.is-error .task-detail { color: var(--color-danger); }
+body:has(.task-panel:not([hidden])) .app-main { padding-block-end: 140px; }
+body:has(.task-panel:not([hidden])) .toast { inset-block-end: auto; inset-block-start: 24px; }
+
 /* Toast */
 .toast {
   position: fixed;
@@ -987,4 +1000,7 @@ tbody th { font-weight: 600; }
 .usage-table :is(td, thead th:not(:first-child)) { font-variant-numeric: tabular-nums; }
 @media (max-width: 520px) {
   .usage-labels .is-minor { display: none; }
+}
+@media (max-width: 820px) {
+  .task-panel { inset-block-end: 84px; inset-inline-end: 16px; }
 }

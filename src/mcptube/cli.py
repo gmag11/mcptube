@@ -1,5 +1,7 @@
 """CLI interface — thin wrapper over McpTubeService and FastMCP server."""
 
+import logging
+
 import typer
 from pathlib import Path
 
@@ -825,6 +827,10 @@ def serve(
     except (RuntimeError, ValueError) as e:
         typer.echo(f"❌ {e}", err=True)
         raise typer.Exit(code=1)
+
+    # Background work (adding videos, translating) is only visible through the log.
+    logging.basicConfig(level=logging.WARNING)
+    logging.getLogger("mcptube").setLevel(logging.INFO)
 
     if stdio:
         typer.echo("Starting mcptube MCP server (stdio)...", err=True)

@@ -486,7 +486,7 @@ Account management commands (`mcptube auth ...`) are described in [Local account
 
 - **Overview** — real library counts, recent pages/videos, and search pipeline status.
 - **Search** — hybrid, semantic or keyword search with page-type and tag filters.
-- **Video Library** — filter/sort/paginate videos, add or remove videos, inspect transcripts and chapters, extract frames.
+- **Video Library** — filter/sort/paginate videos, add videos in the background with visible progress, remove videos, inspect transcripts and chapters, extract frames.
 - **Wiki Pages** — browse/filter pages, inspect entities, topics, concepts and video notes, rebuild embeddings.
 - **Ask Wiki** — grounded Q&A with cited sources and retrieval details (requires a configured LLM provider). Conversations are saved and can be reopened, continued or deleted; follow-up questions take the previous messages into account. With authentication enabled, each user only sees their own.
 - **Embeddings & Index** — runtime status, per-type chunk distribution, configuration, storage sizes and reindex action.
@@ -496,7 +496,7 @@ Account management commands (`mcptube auth ...`) are described in [Local account
 - **Settings** — content language and translation of the existing wiki.
 - **Account** — password, personal access tokens, OIDC linking and, for administrators, sign-in settings (when authentication is enabled).
 
-The JSON API is available under `/api/*` (for example `GET /api/overview`, `GET /api/search?q=...`, `POST /api/videos`). `GET /api/health` is always public.
+The JSON API is available under `/api/*` (for example `GET /api/overview`, `GET /api/search?q=...`, `POST /api/videos`, which waits until the video is ready unless the body includes `"background": true`; `GET /api/tasks` then reports its progress). `GET /api/health` is always public.
 
 ### Authentication
 
@@ -602,7 +602,7 @@ Search modes are configurable with `--mode keyword|semantic|hybrid` on CLI searc
 When you ingest a video without `--text-only`, MCPTube:
 
 1. Extracts key frames using **ffmpeg scene-change detection** (`select='gt(scene,0.4)'`)
-2. Sends frames to a **vision-capable LLM** from the configured provider for description
+2. Sends frames to a **vision-capable LLM** from the configured provider for description, in batches of 10
 3. Combines frame descriptions with transcript in the knowledge extraction pass
 
 This captures visual content (slides, code, diagrams, demos) that transcripts alone miss.

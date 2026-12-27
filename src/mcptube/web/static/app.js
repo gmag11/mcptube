@@ -2322,18 +2322,8 @@
           const videoId = button.dataset.addDiscovery;
           setBusy(button, true, "Adding…");
           try {
-            const response = await api("/api/videos", {
-              method: "POST",
-              body: JSON.stringify({ url: `https://www.youtube.com/watch?v=${videoId}`, text_only: false }),
-            });
-            const target = results.find((item) => item.video_id === videoId);
-            if (target) {
-              target.in_library = true;
-              if (response.video) target.duration = response.video.duration || target.duration;
-            }
-            invalidateCaches();
-            toast("Video added to the library.");
-            renderResults();
+            await addVideo(`https://www.youtube.com/watch?v=${videoId}`);
+            button.textContent = "In progress";
           } catch (error) {
             setBusy(button, false);
             toast(error.message, "error");
@@ -2357,6 +2347,112 @@
 
     renderResults();
   }
+
+  // --- Background tasks ---
+
+  const VIDEO_STAGES = {
+    transcript: "Getting the transcript",
+    frames: "Extracting frames",
+    vision: "Describing frames",
+    wiki: "Building wiki pages",
+  };
+  const watchedTasks = new Set();
+  let dismissedTasks = new Set();
+  let taskTimer;
+  try {
+    dismissedTasks = new Set(JSON.parse(localStorage.getItem("dismissedTasks") || "[]"));
+  } catch { /* Storage may be unavailable; dismissals then last until reload. */ }
+
+  async function addVideo(url, textOnly = false) {
+    const { job } = await api("/api/videos", {
+      method: "POST",
+      body: JSON.stringify({ url, text_only: textOnly, background: true }),
+    });
+    watchedTasks.add(job.id);
+    await refreshTasks();
+  }
+
+  function paintTasks(videos, translation) {
+    const list = $("#task-list");
+    const items = videos.map((job) => {
+      const active = job.status === "queued" || job.status === "running";
+      const counted = job.status === "running" && job.total > 0;
+      const detail = job.status === "queued" ? "Waiting for the previous video"
+        : job.status === "running" ? `${VIDEO_STAGES[job.stage] || "Starting"}${counted ? ` · ${job.done} of ${job.total}` : "…"}`
+          : job.message || "Added to the library";
+      const failed = job.status === "error" || Boolean(job.message);
+      return `
+        <li class="task ${failed ? "is-error" : ""}">
+          <div class="task-head">
+            <p class="task-title">${job.status === "done"
+              ? `<a href="#/videos/${encodeURIComponent(job.video_id)}">${esc(job.title || job.video_id)}</a>`
+              : esc(job.title || job.video_id)}</p>
+            ${active ? "" : `<button type="button" class="chat-history-delete" data-dismiss-task="${esc(job.id)}" aria-label="Dismiss: ${esc(job.title || job.video_id)}">×</button>`}
+          </div>
+          ${active ? `<progress class="task-progress" aria-label="${esc(job.title || job.video_id)}" ${counted ? `max="${job.total}" value="${job.done}"` : job.status === "queued" ? 'value="0"' : ""}></progress>` : ""}
+          <p class="task-detail" ${job.status === "error" ? 'role="alert"' : ""}>${esc(detail)}</p>
+        </li>`;
+    });
+    if (translation.status === "running") {
+      items.push(`
+        <li class="task">
+          <p class="task-title"><a href="#/settings">Translating the wiki</a></p>
+          <progress class="task-progress" aria-label="Translating the wiki" ${translation.done ? `max="${translation.total}" value="${translation.done}"` : ""}></progress>
+          <p class="task-detail">${translation.done ? `${fmtNumber(translation.done)} of ${fmtNumber(translation.total)} pages` : "Starting with the tags…"}</p>
+        </li>`);
+    }
+    const html = items.join("");
+    if (list.dataset.html !== html) {
+      list.dataset.html = html;
+      list.innerHTML = html;
+    }
+    $("#task-panel").hidden = !items.length;
+  }
+
+  async function refreshTasks() {
+    clearTimeout(taskTimer);
+    let data;
+    try {
+      data = await api("/api/tasks");
+    } catch (error) {
+      if (error.status !== 401) taskTimer = setTimeout(refreshTasks, 10000);
+      return;
+    }
+    const isActive = (job) => job.status === "queued" || job.status === "running";
+    let finished = false;
+    const visible = data.videos.filter((job) => {
+      if (isActive(job)) {
+        watchedTasks.add(job.id);
+        return true;
+      }
+      if (watchedTasks.has(job.id) && !watchedTasks.has(`${job.id}:seen`)) {
+        watchedTasks.add(`${job.id}:seen`);
+        finished = true;
+      }
+      // Successes are only news to whoever was waiting; problems stay until dismissed.
+      return !dismissedTasks.has(job.id) && (watchedTasks.has(job.id) || Boolean(job.message));
+    });
+    paintTasks(visible, data.translation);
+    if (finished) {
+      invalidateCaches();
+      fetchOverview().catch(() => {}); // Updates the sidebar and header status.
+      const section = parseHash().segments[0] || "overview";
+      const typing = document.activeElement?.matches("input, textarea, select");
+      if (["overview", "library"].includes(section) && !typing && !$("dialog[open]")) render();
+    }
+    const busy = data.videos.some(isActive) || data.translation.status === "running";
+    taskTimer = setTimeout(refreshTasks, busy ? 2000 : 30000);
+  }
+
+  $("#task-list").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-dismiss-task]");
+    if (!button) return;
+    dismissedTasks.add(button.dataset.dismissTask);
+    try {
+      localStorage.setItem("dismissedTasks", JSON.stringify([...dismissedTasks].slice(-50)));
+    } catch { /* See above. */ }
+    refreshTasks();
+  });
 
   // --- Usage & cost ---
 
@@ -2590,6 +2686,7 @@
       setBusy(button, true, "Starting…");
       try {
         await api("/api/wiki/translation", { method: "POST" });
+        refreshTasks();
         if (token === state.renderToken) await render();
       } catch (error) {
         setBusy(button, false);
@@ -3027,16 +3124,11 @@
     const submitButton = $("#add-video-submit");
     const url = $("#add-video-url").value.trim();
     const textOnly = $("#add-video-text-only").checked;
-    setBusy(submitButton, true, "Adding video…");
+    setBusy(submitButton, true, "Checking…");
     try {
-      const result = await api("/api/videos", {
-        method: "POST",
-        body: JSON.stringify({ url, text_only: textOnly }),
-      });
-      invalidateCaches();
+      await addVideo(url, textOnly);
       $("#add-video-dialog").close();
-      toast("Video added to the library.");
-      navigate(`#/videos/${encodeURIComponent(result.video.video_id)}`);
+      setBusy(submitButton, false);
     } catch (error) {
       errorNode.textContent = error.message;
       errorNode.hidden = false;
@@ -3203,6 +3295,7 @@
       }
       fetchOverview().catch(() => {});
       render();
+      refreshTasks();
     } catch (error) {
       showLogin(`Could not load authentication status: ${error.message || "Unknown error"}`);
     }

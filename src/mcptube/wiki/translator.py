@@ -145,7 +145,9 @@ class WikiTranslator:
             raise LLMError("Translating the wiki requires an LLM. Set an API key.")
 
         # Tags are filters shared by many pages, so each one gets a single translation.
+        logger.info("Translating the tags of %d pages", len(plan.pages))
         glossary = self._translate_tags(self._pending_tags(plan.pages))
+        logger.info("Translating %d pages", len(plan.pages))
         pending = {page.slug: page for page in plan.pages}
         remaining = {page.slug: len(self._texts(page)) for page in plan.pages}
         texts: dict[str, dict[str, str]] = {page.slug: {} for page in plan.pages}
@@ -339,6 +341,9 @@ class TranslationJob:
         def page_done(_page: WikiPageBase) -> None:
             with self._lock:
                 self._state["done"] += 1
+                done = self._state["done"]
+            if done % 10 == 0:
+                logger.info("Translated %d of %d pages", done, len(plan.pages))
 
         try:
             result = translate(plan, on_page=page_done)
@@ -350,3 +355,4 @@ class TranslationJob:
             outcome = {"status": "error", "error": "Unexpected error; see the server log."}
         with self._lock:
             self._state.update(outcome)
+        logger.info("Wiki translation finished: %s", outcome)

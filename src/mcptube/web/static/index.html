@@ -223,7 +223,7 @@
       <div class="dialog-head">
         <div>
           <h1 id="add-video-title">Add video</h1>
-          <p class="dialog-subtitle">Ingest a YouTube video and build its wiki pages.</p>
+          <p class="dialog-subtitle">Ingest a YouTube video and build its wiki pages. It runs in the background and can take several minutes.</p>
         </div>
         <button type="button" class="icon-button" data-close-dialog aria-label="Close add video dialog">×</button>
       </div>
@@ -255,6 +255,10 @@
       </div>
     </div>
   </dialog>
+
+  <section id="task-panel" class="task-panel" aria-label="Background tasks" hidden>
+    <ul id="task-list" class="task-list"></ul>
+  </section>
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 </body>
