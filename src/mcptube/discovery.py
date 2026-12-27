@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 
 import yt_dlp
 
+from mcptube.language import with_language
 from mcptube.llm import LLMClient, LLMError
 
 logger = logging.getLogger(__name__)
@@ -139,7 +140,7 @@ Guidelines:
 - Cluster names should be descriptive and useful
 - No markdown, no explanation"""
 
-        raw = self._llm._complete(prompt, max_tokens=4096)
+        raw = self._llm._complete(with_language(prompt), max_tokens=4096)
 
         text = raw.strip()
         if text.startswith("```"):

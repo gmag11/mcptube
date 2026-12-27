@@ -1,6 +1,7 @@
 """Core business logic for mcptube-vision."""
 
 import logging
+from collections.abc import Callable
 from pathlib import Path
 
 from mcptube.config import settings
@@ -14,6 +15,8 @@ from mcptube.discovery import DiscoveredVideo, DiscoveryResult, VideoDiscovery
 from mcptube.storage.repository import VideoRepository
 from mcptube.wiki.engine import WikiEngine
 from mcptube.wiki.models import VideoPage, WikiPageBase, WikiPageType
+
+from mcptube.wiki.translator import TranslationJob, TranslationPlan, TranslationResult
 
 from mcptube.ingestion.scene_frames import SceneFrameError, SceneFrameExtractor
 from mcptube.ingestion.vision import VisionDescriber
@@ -62,6 +65,7 @@ class McpTubeService:
         self._discovery: VideoDiscovery | None = None
         self._scene_extractor = scene_extractor or SceneFrameExtractor()
         self._vision_describer = vision_describer or VisionDescriber(self._llm)
+        self.translation_job = TranslationJob()
         self._report_store = report_store or ReportStore(settings.data_dir / "reports")
 
         if self._llm.available:
@@ -431,6 +435,32 @@ class McpTubeService:
         """Search YouTube for a topic without LLM clustering."""
         discovery = self._discovery or VideoDiscovery(llm=self._llm)
         return discovery.search(topic)
+
+    def plan_wiki_translation(
+        self, slug: str | None = None, limit: int | None = None
+    ) -> TranslationPlan:
+        """Find wiki pages not yet in the configured language."""
+        if not self._wiki:
+            raise RuntimeError("Wiki requires a wiki engine.")
+        return self._wiki.translator.plan(slug=slug, limit=limit)
+
+    def translate_wiki(
+        self,
+        plan: TranslationPlan,
+        on_page: Callable[[WikiPageBase], None] | None = None,
+    ) -> TranslationResult:
+        """Translate the planned wiki pages, keeping library tags in step."""
+        if not self._wiki:
+            raise RuntimeError("Wiki requires a wiki engine.")
+
+        def page_done(page: WikiPageBase) -> None:
+            if isinstance(page, VideoPage) and (video := self._repo.get(page.video_id)):
+                video.tags = list(page.tags)
+                self._repo.save(video)
+            if on_page:
+                on_page(page)
+
+        return self._wiki.translator.translate(plan, on_page=page_done)
 
     def reindex_embeddings(self) -> dict[str, int]:
         """Rebuild the embedding index for all wiki pages.

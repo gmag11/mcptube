@@ -3,6 +3,7 @@
 import logging
 from datetime import datetime, timezone
 
+from mcptube.language import with_language
 from mcptube.llm import LLMClient, LLMError
 from mcptube.wiki.models import (
     ConceptPage,
@@ -145,6 +146,7 @@ Return ONLY the overview text. No markdown formatting, no headers."""
         if len(existing.video_references) > 1 and self._llm.available:
             try:
                 existing.overview = self._rewrite_entity_overview(existing)
+                self._adopt_language(existing, new_page)
             except LLMError as e:
                 logger.warning("Failed to rewrite entity overview: %s", e)
 
@@ -187,6 +189,7 @@ Return ONLY the overview text. No markdown formatting, no headers."""
         if self._llm.available:
             try:
                 existing.synthesis = self._rewrite_synthesis(existing, "topic")
+                self._adopt_language(existing, new_page)
             except LLMError as e:
                 logger.warning("Failed to rewrite topic synthesis: %s", e)
 
@@ -229,11 +232,19 @@ Return ONLY the overview text. No markdown formatting, no headers."""
         if self._llm.available:
             try:
                 existing.synthesis = self._rewrite_synthesis(existing, "concept")
+                self._adopt_language(existing, new_page)
             except LLMError as e:
                 logger.warning("Failed to rewrite concept synthesis: %s", e)
 
         self._repo.save_page(existing)
         stats["updated"] += 1
+
+    @staticmethod
+    def _adopt_language(existing: WikiPageBase, new_page: WikiPageBase) -> None:
+        """Retitle a page whose text was just rewritten in a newly configured language."""
+        if new_page.language and existing.language != new_page.language:
+            existing.title = new_page.title
+            existing.language = new_page.language
 
     def _rewrite_synthesis(self, page: TopicPage | ConceptPage, page_type: str) -> str:
         """Use LLM to rewrite synthesis from all contributions."""
@@ -249,7 +260,7 @@ Return ONLY the overview text. No markdown formatting, no headers."""
             contributions=contributions_text,
         )
 
-        return self._llm._complete(prompt, max_tokens=4096)
+        return self._llm._complete(with_language(prompt), max_tokens=4096)
 
     def _rewrite_entity_overview(self, page: EntityPage) -> str:
         """Use LLM to rewrite entity overview from all references."""
@@ -264,4 +275,4 @@ Return ONLY the overview text. No markdown formatting, no headers."""
             references=references_text,
         )
 
-        return self._llm._complete(prompt, max_tokens=2048)
+        return self._llm._complete(with_language(prompt), max_tokens=2048)

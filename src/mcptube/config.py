@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from dotenv import find_dotenv, load_dotenv
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings
 
 # Load local .env files (e.g. COMMANDCODE_API_KEY, OPENAI_API_KEY, MCPTUBE_*).
@@ -105,6 +105,14 @@ class Settings(BaseSettings):
         ),
     )
 
+    language: str | None = Field(
+        default=None,
+        description=(
+            "Language for all LLM-generated content (name or code, for example Spanish or "
+            "es-ES). When unset, the model chooses, usually English."
+        ),
+    )
+
     # LLM (BYOK — used in CLI mode, wired up later)
     default_model: str = "gpt-4o"
     llm_api_base: str | None = Field(
@@ -149,6 +157,17 @@ class Settings(BaseSettings):
         default=None,
         description="Directory for cached model weights. Defaults to data_dir/models.",
     )
+
+    @field_validator("language")
+    @classmethod
+    def _validate_language(cls, value: str | None) -> str | None:
+        """Normalize the language; it is inserted into prompts, so keep it short."""
+        value = (value or "").strip()
+        if not value:
+            return None
+        if len(value) > 50 or not value.isprintable():
+            raise ValueError("language must be a language name or code (for example es-ES)")
+        return value
 
     @model_validator(mode="after")
     def _set_defaults(self) -> "Settings":

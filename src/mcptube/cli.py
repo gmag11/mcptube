@@ -7,7 +7,7 @@ from mcptube.config import settings
 from mcptube.embeddings import EmbeddingError
 from mcptube.ingestion.frames import FrameExtractionError
 from mcptube.ingestion.youtube import ExtractionError
-from mcptube.llm import LLMClient
+from mcptube.llm import LLMClient, LLMError
 from mcptube.service import (
     AmbiguousVideoError,
     McpTubeService,
@@ -623,6 +623,55 @@ def wiki_history(
     typer.echo(f"📜 Version history for: {slug}")
     for i, v in enumerate(versions, 1):
         typer.echo(f"  {i}. {v.updated_at}")
+
+
+@wiki_app.command(name="translate")
+def wiki_translate(
+    slug: str | None = typer.Option(None, "--page", "-p", help="Translate a single page by slug."),
+    limit: int | None = typer.Option(None, "--limit", "-n", min=1, help="Maximum pages."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Only show what is pending."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask for confirmation."),
+) -> None:
+    """Translate existing wiki pages into MCPTUBE_LANGUAGE."""
+    svc = _get_service()
+    try:
+        plan = svc.plan_wiki_translation(slug=slug, limit=limit)
+        if not plan.pages:
+            typer.echo(f"✅ Nothing to translate: the wiki is already in {settings.language}.")
+            return
+        typer.echo(
+            f"🌐 {len(plan.pages)} pages to translate into {settings.language}: "
+            f"about {plan.characters:,} characters in {plan.requests} LLM requests."
+        )
+        typer.echo(
+            "⚠️  This uses your LLM provider and may cost money. Rough estimate: "
+            f"{plan.tokens[0]:,} to {plan.tokens[1]:,} tokens and {plan.minutes[0]} to "
+            f"{plan.minutes[1]} minutes, depending on the model."
+        )
+        if dry_run:
+            return
+        if not yes:
+            typer.confirm("Continue?", abort=True)
+
+        done = 0
+
+        def show_progress(page) -> None:
+            nonlocal done
+            done += 1
+            typer.echo(f"  [{done}/{len(plan.pages)}] {page.title} ({page.slug})")
+
+        result = svc.translate_wiki(plan, on_page=show_progress)
+    except (LLMError, RuntimeError, ValueError) as e:
+        typer.echo(f"❌ {e}", err=True)
+        raise typer.Exit(code=1)
+    typer.echo(f"✅ Translated {len(result.translated)} pages")
+    if result.failed:
+        typer.echo(
+            f"⚠️  {len(result.failed)} pages not translated; run the command again to retry: "
+            + ", ".join(result.failed),
+            err=True,
+        )
+        raise typer.Exit(code=1)
 
 
 @wiki_app.command(name="export")

@@ -918,3 +918,9 @@ tbody th { font-weight: 600; }
 .admin-toggle-copy { display: flex; flex-direction: column; gap: 3px; max-inline-size: 56ch; }
 .admin-toggle-title { font-size: 0.8125rem; font-weight: 600; }
 .admin-toggle-desc { color: var(--color-slate-500); font-size: 0.6875rem; line-height: 1.5; }
+
+/* Settings */
+.settings-panel { max-inline-size: 720px; }
+.settings-body { display: grid; gap: 14px; }
+.notice { padding: 12px 14px; border: 1px solid #FCD34D; border-radius: var(--radius-md); background: #FFFBEB; color: #78350F; font-size: 0.8125rem; line-height: 1.55; }
+.task-progress { inline-size: 100%; accent-color: var(--color-indigo-600); }

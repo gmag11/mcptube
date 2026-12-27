@@ -37,6 +37,7 @@ class VideoContribution(BaseModel):
     channel: str
     content: str
     timestamps: list[str] = Field(default_factory=list)
+    language: str = ""  # configured output language when written
     added_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
@@ -47,6 +48,7 @@ class WikiPageBase(BaseModel):
     title: str
     tags: list[str] = Field(default_factory=list)
     related_pages: list[str] = Field(default_factory=list)  # slugs of related pages
+    language: str = ""  # configured output language when last generated
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 

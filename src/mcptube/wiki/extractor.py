@@ -5,6 +5,7 @@ import logging
 import re
 from datetime import datetime, timezone
 
+from mcptube.language import output_language, with_language
 from mcptube.llm import LLMClient, LLMError
 from mcptube.models import Video
 from mcptube.wiki.models import (
@@ -98,6 +99,13 @@ Guidelines:
 - Be thorough but only include entities/topics/concepts with meaningful discussion
 - No markdown in JSON values"""
 
+    # Slugs identify the same subject across videos, so they must not depend on
+    # the output language or on how a name happens to be translated.
+    _CANONICAL_NAME_RULE = (
+        'Also add a "canonical_name" key to every entity, topic and concept with its usual '
+        'English name (for example "Machine Learning"); only "canonical_name" stays in English.'
+    )
+
     def __init__(self, llm: LLMClient) -> None:
         self._llm = llm
 
@@ -143,7 +151,9 @@ Guidelines:
             transcript=transcript_text,
         )
 
-        raw = self._llm._complete(prompt, max_tokens=32768)
+        raw = self._llm._complete(
+            with_language(prompt, self._CANONICAL_NAME_RULE), max_tokens=32768
+        )
         data = self._parse_response(raw)
 
         return self._build_pages(video, data, frame_descriptions, text_only)
@@ -158,6 +168,7 @@ Guidelines:
         """Convert raw LLM extraction into wiki page models."""
         now = datetime.now(timezone.utc)
         transcript_text = self._format_transcript(video)
+        language = output_language()
 
         # --- Video Page (write-once) ---
         video_page = VideoPage(
@@ -173,6 +184,7 @@ Guidelines:
             key_frames=[] if text_only else (frame_descriptions or []),
             transcript=transcript_text,
             tags=video.tags,
+            language=language,
             created_at=now,
             updated_at=now,
         )
@@ -183,7 +195,7 @@ Guidelines:
             name = entity.get("name", "").strip()
             if not name:
                 continue
-            slug = f"entity-{_slugify(name)}"
+            slug = f"entity-{self._slug_name(entity, name)}"
             category = entity.get("category", "other")
             try:
                 cat = EntityCategory(category)
@@ -202,11 +214,13 @@ Guidelines:
                         channel=video.channel,
                         content=entity.get("context", ""),
                         timestamps=entity.get("timestamps", []),
+                        language=language,
                         added_at=now,
                     )
                 ],
                 tags=[cat.value],
                 related_pages=[video_page.slug],
+                language=language,
                 created_at=now,
                 updated_at=now,
             )
@@ -218,7 +232,7 @@ Guidelines:
             name = topic.get("name", "").strip()
             if not name:
                 continue
-            slug = f"topic-{_slugify(name)}"
+            slug = f"topic-{self._slug_name(topic, name)}"
 
             page = TopicPage(
                 slug=slug,
@@ -231,11 +245,13 @@ Guidelines:
                         channel=video.channel,
                         content=topic.get("content", ""),
                         timestamps=topic.get("timestamps", []),
+                        language=language,
                         added_at=now,
                     )
                 ],
                 tags=topic.get("tags", []),
                 related_pages=[video_page.slug],
+                language=language,
                 created_at=now,
                 updated_at=now,
             )
@@ -247,7 +263,7 @@ Guidelines:
             name = concept.get("name", "").strip()
             if not name:
                 continue
-            slug = f"concept-{_slugify(name)}"
+            slug = f"concept-{self._slug_name(concept, name)}"
 
             page = ConceptPage(
                 slug=slug,
@@ -260,11 +276,13 @@ Guidelines:
                         channel=video.channel,
                         content=concept.get("content", ""),
                         timestamps=concept.get("timestamps", []),
+                        language=language,
                         added_at=now,
                     )
                 ],
                 tags=concept.get("tags", []),
                 related_pages=[video_page.slug],
+                language=language,
                 created_at=now,
                 updated_at=now,
             )
@@ -276,6 +294,12 @@ Guidelines:
             "topic_pages": topic_pages,
             "concept_pages": concept_pages,
         }
+
+    @staticmethod
+    def _slug_name(item: dict, name: str) -> str:
+        """Slug from the canonical name, falling back to the displayed name."""
+        canonical = item.get("canonical_name")
+        return (_slugify(canonical) if isinstance(canonical, str) else "") or _slugify(name)
 
     def _parse_response(self, raw: str) -> dict:
         """Parse the LLM JSON response."""

@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from mcptube.ingestion.frames import FrameExtractionError, FrameExtractor
+from mcptube.language import with_language
 from mcptube.llm import LLMClient, LLMError
 from mcptube.models import Video
 
@@ -39,6 +40,7 @@ class Report:
     summary: str
     sections: list[ReportSection] = field(default_factory=list)
     key_takeaways: list[str] = field(default_factory=list)
+    takeaways_heading: str = "Key Takeaways"
 
 
 class ReportBuilder:
@@ -48,6 +50,11 @@ class ReportBuilder:
     Uses LLM to analyze transcripts, select key moments for
     illustration, and produce structured content.
     """
+
+    _HEADING_RULE = (
+        'Also add a top-level JSON key "takeaways_heading" with the heading '
+        '"Key Takeaways" translated to that language.'
+    )
 
     def __init__(
         self,
@@ -74,7 +81,9 @@ class ReportBuilder:
         metadata = self._format_metadata(video)
         prompt = self._build_single_prompt(metadata, transcript_text, query)
 
-        raw = self._llm._complete(prompt, max_tokens=32768)
+        raw = self._llm._complete(
+            with_language(prompt, self._HEADING_RULE), max_tokens=32768
+        )
         report = self._parse_report(raw, video.video_id)
         self._extract_frames(report)
 
@@ -107,7 +116,9 @@ class ReportBuilder:
         combined = "\n\n".join(video_blocks)
         prompt = self._build_multi_prompt(combined, query, wiki_frames=wiki_frames)
 
-        raw = self._llm._complete(prompt, max_tokens=32768)
+        raw = self._llm._complete(
+            with_language(prompt, self._HEADING_RULE), max_tokens=32768
+        )
 
         # For multi-video, pass None — video_id comes from LLM response per frame
         report = self._parse_report(raw, default_video_id=None)
@@ -131,7 +142,7 @@ class ReportBuilder:
                     lines.append("")
 
         if report.key_takeaways:
-            lines.append("## Key Takeaways")
+            lines.append(f"## {report.takeaways_heading}")
             lines.append("")
             for t in report.key_takeaways:
                 lines.append(f"- {t}")
@@ -162,7 +173,7 @@ class ReportBuilder:
         takeaways = ""
         if report.key_takeaways:
             items = "".join(f"<li>{t}</li>" for t in report.key_takeaways)
-            takeaways = f"<section><h2>Key Takeaways</h2><ul>{items}</ul></section>"
+            takeaways = f"<section><h2>{report.takeaways_heading}</h2><ul>{items}</ul></section>"
 
         return f"""<!DOCTYPE html>
 <html lang="en">
@@ -307,6 +318,7 @@ class ReportBuilder:
             summary=data.get("summary", ""),
             sections=sections,
             key_takeaways=data.get("key_takeaways", []),
+            takeaways_heading=data.get("takeaways_heading") or "Key Takeaways",
         )
 
     def _extract_frames(self, report: Report) -> None:

@@ -917,6 +917,50 @@ def register_web_routes(mcp, get_service: Callable[[], McpTubeService]) -> None:
             logger.exception("Embedding reindex failed")
             return _error(f"Reindex failed: {exc}", 500)
 
+    def _can_translate(request: Request) -> bool:
+        return not settings.auth_enabled or request.state.auth.user.is_admin
+
+    @mcp.custom_route("/api/wiki/translation", methods=["GET"], include_in_schema=False)
+    @_protected()
+    async def api_wiki_translation(request: Request) -> Response:
+        service = get_service()
+        job = service.translation_job.state
+        pending = None
+        if settings.language and job["status"] != "running":
+            plan = await run_in_threadpool(service.plan_wiki_translation)
+            pending = {
+                "pages": len(plan.pages),
+                "requests": plan.requests,
+                "characters": plan.characters,
+                "tokens": plan.tokens,
+                "minutes": plan.minutes,
+            }
+        return JSONResponse({
+            "language": settings.language,
+            "llm_available": service.llm_available,
+            "allowed": _can_translate(request),
+            "job": job,
+            "pending": pending,
+        })
+
+    @mcp.custom_route("/api/wiki/translation", methods=["POST"], include_in_schema=False)
+    @_protected(mutating=True)
+    async def api_wiki_translate(request: Request) -> Response:
+        if not _can_translate(request):
+            return _error("Administrator privileges are required.", 403, "forbidden")
+        service = get_service()
+        if not service.llm_available:
+            return _error("Translating the wiki requires an LLM provider.", 400, "llm_unavailable")
+        if service.translation_job.running:
+            return _error("A translation is already running.", 409, "translation_running")
+        try:
+            plan = await run_in_threadpool(service.plan_wiki_translation)
+        except ValueError as exc:
+            return _error(str(exc), 400, "language_not_set")
+        if not service.translation_job.start(plan, service.translate_wiki):
+            return _error("A translation is already running.", 409, "translation_running")
+        return JSONResponse({"job": service.translation_job.state}, status_code=202)
+
     @mcp.custom_route("/api/wiki/{slug}", methods=["GET"], include_in_schema=False)
     @_protected()
     async def api_wiki_detail(request: Request) -> Response:

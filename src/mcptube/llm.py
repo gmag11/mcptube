@@ -10,6 +10,7 @@ from typing import Any, ClassVar
 import litellm
 
 from mcptube.config import settings
+from mcptube.language import with_language
 
 logger = logging.getLogger(__name__)
 
@@ -152,7 +153,7 @@ class LLMClient:
             "Return ONLY a JSON array of strings, e.g. [\"AI\", \"LLM\", \"Tutorial\"]. "
             "No explanation, no markdown."
         )
-        response = self._complete(prompt)
+        response = self._complete(with_language(prompt))
         return self._parse_tags(response)
 
     def answer_question(self, question: str, transcripts: list[dict]) -> str:
@@ -181,7 +182,7 @@ class LLMClient:
             f"QUESTION: {question}\n\n"
             "Provide a clear, well-structured answer."
         )
-        return self._complete(prompt)
+        return self._complete(with_language(prompt))
 
     def _complete(self, prompt: str, max_tokens: int = 8192) -> str:
         """Send a completion request to the configured LLM."""

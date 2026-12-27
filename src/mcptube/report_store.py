@@ -40,6 +40,7 @@ def report_to_dict(report: Report) -> dict[str, Any]:
             for section in report.sections
         ],
         "key_takeaways": list(report.key_takeaways),
+        "takeaways_heading": report.takeaways_heading,
     }
 
 

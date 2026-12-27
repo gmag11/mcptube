@@ -8,6 +8,7 @@ from typing import ClassVar
 import litellm
 
 from mcptube.config import settings
+from mcptube.language import with_language
 from mcptube.llm import (
     LLMClient,
     LLMError,
@@ -113,7 +114,7 @@ Return ONLY the JSON array. No markdown, no explanation."""
                 messages=[{
                     "role": "user",
                     "content": [
-                        {"type": "text", "text": self._FRAME_PROMPT},
+                        {"type": "text", "text": with_language(self._FRAME_PROMPT)},
                         {
                             "type": "image_url",
                             "image_url": {
@@ -135,7 +136,7 @@ Return ONLY the JSON array. No markdown, no explanation."""
         import json
 
         # Build content array with all images
-        content = [{"type": "text", "text": self._BATCH_PROMPT}]
+        content = [{"type": "text", "text": with_language(self._BATCH_PROMPT)}]
         for frame in frames:
             b64 = base64.b64encode(frame["path"].read_bytes()).decode()
             content.append({

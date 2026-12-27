@@ -2,11 +2,13 @@
 
 import logging
 
+from mcptube.language import with_language
 from mcptube.llm import LLMClient, LLMError
 from mcptube.models import Video
 from mcptube.wiki.extractor import KnowledgeExtractor
 from mcptube.wiki.models import FrameDescription, WikiPageBase, WikiPageType
 from mcptube.wiki.repository import WikiRepository
+from mcptube.wiki.translator import WikiTranslator
 from mcptube.wiki.updater import WikiUpdater
 
 logger = logging.getLogger(__name__)
@@ -24,6 +26,7 @@ class WikiEngine:
         self._llm = llm
         self._extractor = KnowledgeExtractor(llm)
         self._updater = WikiUpdater(repo, llm)
+        self.translator = WikiTranslator(repo, llm)
 
     @property
     def embedding_indexer(self):
@@ -152,7 +155,7 @@ Guidelines:
 - If multiple videos offer different perspectives, present all of them
 - Be thorough but concise"""
 
-        return self._llm._complete(prompt, max_tokens=16384)
+        return self._llm._complete(with_language(prompt), max_tokens=16384)
 
     # --- Page access ---
 

@@ -6,6 +6,7 @@ from fastmcp.utilities.types import Image
 from mcptube.config import settings
 from mcptube.ingestion.frames import FrameExtractionError
 from mcptube.ingestion.youtube import YouTubeExtractor
+from mcptube.language import with_language
 from mcptube.llm import LLMClient
 from mcptube.models import Video
 from mcptube.service import McpTubeService, VideoAlreadyExistsError, VideoNotFoundError
@@ -251,7 +252,7 @@ def wiki_ask(question: str) -> dict:
         "question": question,
         "toc": toc,
         "candidates": candidates,
-        "instructions": (
+        "instructions": with_language(
             "Answer the question using ONLY the candidate pages above. "
             "Cite page slugs as sources. If no relevant pages found, say so."
         ),
@@ -343,7 +344,10 @@ def classify_video(video_id: str) -> dict:
             "channel": video.channel,
             "description": video.description[:500],
             "current_tags": video.tags,
-            "instructions": "Classify this video into 3-8 topic tags. Then call save_tags(video_id, tags) to persist them.",
+            "instructions": with_language(
+                "Classify this video into 3-8 topic tags. "
+                "Then call save_tags(video_id, tags) to persist them."
+            ),
         }
     except VideoNotFoundError as e:
         return {"error": str(e)}
@@ -389,7 +393,7 @@ def generate_report(video_id: str, query: str | None = None) -> dict:
                 for s in video.transcript
             ],
             "query": query,
-            "instructions": (
+            "instructions": with_language(
                 "Use this data to generate a comprehensive illustrated report. "
                 "Call get_frame_data for key visual moments."
             ),
@@ -445,7 +449,7 @@ def generate_report_from_query(query: str, tags: list[str] | None = None) -> dic
         return {
             "query": query,
             "videos": videos,
-            "instructions": (
+            "instructions": with_language(
                 "Use this data to generate a comprehensive illustrated report. "
                 "Call get_frame_data for key visual moments."
             ),
@@ -526,7 +530,7 @@ def synthesize(video_ids: list[str], topic: str) -> dict:
         return {
             "topic": topic,
             "videos": videos,
-            "instructions": (
+            "instructions": with_language(
                 "Use this data to synthesize themes across videos. "
                 "Call get_frame_data for key visual moments."
             ),
@@ -556,7 +560,7 @@ def ask_video(video_id: str, question: str) -> dict:
             "channel": video.channel,
             "question": question,
             "transcript": transcript,
-            "instructions": (
+            "instructions": with_language(
                 "Answer the user's question based ONLY on this transcript. "
                 "Cite timestamps [MM:SS] when referencing specific moments."
             ),
@@ -590,7 +594,7 @@ def ask_videos(video_ids: list[str], question: str) -> dict:
         return {
             "question": question,
             "videos": videos,
-            "instructions": (
+            "instructions": with_language(
                 "Answer based ONLY on these transcripts. "
                 "Cite timestamps [MM:SS] and video titles."
             ),

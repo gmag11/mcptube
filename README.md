@@ -419,6 +419,7 @@ mcptube wiki toc
 | `mcptube wiki search "<query>"` | Search wiki pages (same options as `mcptube search`) | `mcptube wiki search "attention"` |
 | `mcptube wiki toc` | Table of contents (all pages, compact) | `mcptube wiki toc` |
 | `mcptube wiki history <slug>` | Version history for a wiki page | `mcptube wiki history "topic-ml"` |
+| `mcptube wiki translate` | Translate existing pages into `MCPTUBE_LANGUAGE` ([details](#content-language)) | `mcptube wiki translate --dry-run` |
 | `mcptube wiki export` | Export all pages as markdown (default) | `mcptube wiki export -o wiki_export/` |
 | `mcptube wiki export --format html` | Export all pages as single HTML file | `mcptube wiki export --format html -o wiki.html` |
 | `mcptube wiki export --page <slug>` | Export a single page | `mcptube wiki export --page "entity-openai" -o openai.md` |
@@ -491,6 +492,7 @@ Account management commands (`mcptube auth ...`) are described in [Local account
 - **Embeddings & Index** — runtime status, per-type chunk distribution, configuration, storage sizes and reindex action.
 - **Reports** — generate and persist single-video, cross-video and theme-synthesis reports in `<data_dir>/reports`.
 - **Discovery** — search YouTube by topic and add results to the library.
+- **Settings** — content language and translation of the existing wiki.
 - **Account** — password, personal access tokens, OIDC linking and, for administrators, sign-in settings (when authentication is enabled).
 
 The JSON API is available under `/api/*` (for example `GET /api/overview`, `GET /api/search?q=...`, `POST /api/videos`). `GET /api/health` is always public.
@@ -828,6 +830,7 @@ All settings can be overridden via environment variables prefixed with `MCPTUBE_
 | Extracted frames directory | `<data_dir>/frames` | `MCPTUBE_FRAMES_DIR` |
 | Server host | `127.0.0.1` | `MCPTUBE_HOST` |
 | Server port | `9093` | `MCPTUBE_PORT` |
+| Language of generated content | chosen by the model (usually English) | `MCPTUBE_LANGUAGE` ([details](#content-language)) |
 | Model for custom OpenAI-compatible endpoints | `gpt-4o` | `MCPTUBE_DEFAULT_MODEL` (used with `OPENAI_API_KEY` + `MCPTUBE_LLM_API_BASE`) |
 | LLM API base URL | provider default | `MCPTUBE_LLM_API_BASE` |
 | Command Code model | `deepseek/deepseek-v4.1-flash` | `MCPTUBE_COMMANDCODE_MODEL` |
@@ -839,6 +842,29 @@ All settings can be overridden via environment variables prefixed with `MCPTUBE_
 | Embedding dimensions | `256` | `MCPTUBE_EMBEDDING_DIMENSIONS` (128/256/512/768) |
 | Embedding backend | `onnx` | `MCPTUBE_EMBEDDING_BACKEND` |
 | Model cache dir | `<data_dir>/models` | `MCPTUBE_EMBEDDING_CACHE_DIR` |
+
+### Content Language
+
+Set `MCPTUBE_LANGUAGE` to get all generated content in your language, whatever the language of the videos:
+
+```bash
+MCPTUBE_LANGUAGE=Spanish   # a language name or code: Spanish, español, es-ES...
+```
+
+It applies to wiki summaries, pages and tags, frame descriptions, answers, reports and discovery groups, and to the instructions MCP tools give to the client's model. Names of people, companies and products are kept, and so are video titles and transcripts. The CLI and dashboard interface remain in English.
+
+Changing it does not translate existing content. When a new video contributes to an existing entity, topic or concept, that page's title and synthesis are rewritten in the new language, but the contributions of earlier videos keep theirs. To translate everything you already have, open **⚙ → Content language** in the dashboard and press **Translate existing wiki** (administrators only when authentication is enabled), or use the CLI:
+
+```bash
+mcptube wiki translate --dry-run   # show how many pages and LLM requests are pending
+mcptube wiki translate             # asks for confirmation before using your LLM provider
+```
+
+> ⚠️ **Translating uses tokens from your LLM provider and may cost money.** Both ways show a rough estimate first. As a reference, a wiki of 450 pages (about 360,000 characters) can take from 180,000 to 725,000 tokens and from several minutes to an hour, depending on the model; reasoning models are at the upper end.
+
+In Docker, run it as `docker exec -it mcptube mcptube wiki translate`. Only text not yet in the configured language is sent, and pages are saved as they are finished, so you can interrupt it and run it again. The previous version of each page is kept in its history. Use `--limit <n>` or `--page <slug>` to try it on a few pages first. Saved reports are not translated, and changing the spelling of the setting (`Spanish` to `es`) counts as a new language.
+
+Page slugs stay in English so the same subject is not duplicated across languages.
 
 ### Optional Local Embeddings (Semantic + Hybrid Search)
 
