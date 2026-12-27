@@ -8,6 +8,7 @@ from array import array
 from collections.abc import Sequence
 from pathlib import Path
 
+from mcptube.storage.connection import ThreadLocalConnection
 from mcptube.config import settings
 from mcptube.embeddings.models import (
     EmbeddingError,
@@ -50,9 +51,13 @@ class SQLiteEmbeddingStore:
         if self._db_path != ":memory:":
             Path(self._db_path).expanduser().parent.mkdir(parents=True, exist_ok=True)
             self._db_path = str(Path(self._db_path).expanduser())
-        self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
-        self._conn.row_factory = sqlite3.Row
+        self._connections = ThreadLocalConnection(self._db_path)
         self._create_schema()
+
+    @property
+    def _conn(self) -> sqlite3.Connection:
+        """The calling thread's connection."""
+        return self._connections.get()
 
     def _create_schema(self) -> None:
         self._conn.executescript(
@@ -90,7 +95,7 @@ class SQLiteEmbeddingStore:
 
     def close(self) -> None:
         """Close the underlying SQLite connection."""
-        self._conn.close()
+        self._connections.close()
 
     # --- Metadata ---
 

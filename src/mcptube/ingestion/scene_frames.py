@@ -7,7 +7,7 @@ from pathlib import Path
 import yt_dlp
 
 from mcptube.config import settings
-from mcptube.ingestion.ytdlp import ytdlp_options
+from mcptube.ingestion.ytdlp import extract_info, ytdlp_options
 
 logger = logging.getLogger(__name__)
 
@@ -88,14 +88,13 @@ class SceneFrameExtractor:
             skip_download=True,
         )
         try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(url, download=False)
-                if info is None:
-                    raise SceneFrameError(f"yt-dlp returned no info for: {video_id}")
-                stream_url = info.get("url")
-                if not stream_url:
-                    raise SceneFrameError(f"No stream URL resolved for: {video_id}")
-                return stream_url
+            info = extract_info(url, ydl_opts)
+            if info is None:
+                raise SceneFrameError(f"yt-dlp returned no info for: {video_id}")
+            stream_url = info.get("url")
+            if not stream_url:
+                raise SceneFrameError(f"No stream URL resolved for: {video_id}")
+            return stream_url
         except yt_dlp.utils.DownloadError as e:
             raise SceneFrameError(f"Failed to resolve stream URL: {e}") from e
 

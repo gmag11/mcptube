@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from mcptube.config import settings
+from mcptube.storage.connection import ThreadLocalConnection
 from mcptube.wiki.models import (
     ConceptPage,
     EntityPage,
@@ -116,14 +117,17 @@ class FileWikiRepository(WikiRepository):
         (self._wiki_dir / "_history").mkdir(parents=True, exist_ok=True)
 
         # Initialize SQLite FTS5
-        self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
-
-        self._conn.row_factory = sqlite3.Row
+        self._connections = ThreadLocalConnection(str(self._db_path))
         self._conn.execute(self._METADATA_CREATE)
         self._conn.execute(self._FTS_CREATE)
         self._conn.commit()
 
     # --- CRUD ---
+
+    @property
+    def _conn(self) -> sqlite3.Connection:
+        """The calling thread's connection."""
+        return self._connections.get()
 
     @property
     def embedding_indexer(self) -> EmbeddingIndexer | None:

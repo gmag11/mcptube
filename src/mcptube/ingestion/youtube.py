@@ -8,7 +8,7 @@ from urllib.request import urlopen
 
 import yt_dlp
 
-from mcptube.ingestion.ytdlp import ytdlp_options
+from mcptube.ingestion.ytdlp import extract_info, ytdlp_options
 from mcptube.models import Chapter, TranscriptSegment, Video
 
 logger = logging.getLogger(__name__)
@@ -92,11 +92,10 @@ class YouTubeExtractor:
             skip_download=True,
         )
         try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(url, download=False)
-                if info is None:
-                    raise ExtractionError(f"yt-dlp returned no info for: {url}")
-                return info
+            info = extract_info(url, ydl_opts)
+            if info is None:
+                raise ExtractionError(f"yt-dlp returned no info for: {url}")
+            return info
         except yt_dlp.utils.DownloadError as e:
             raise ExtractionError(f"Failed to extract video info: {e}") from e
 

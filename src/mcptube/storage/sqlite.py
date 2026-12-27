@@ -4,6 +4,7 @@ import json
 import sqlite3
 
 from mcptube.config import settings
+from mcptube.storage.connection import ThreadLocalConnection
 from mcptube.models import Chapter, TranscriptSegment, Video
 from mcptube.storage.repository import VideoRepository
 
@@ -39,9 +40,13 @@ class SQLiteVideoRepository(VideoRepository):
                      Use ":memory:" for testing.
         """
         self._db_path = db_path or str(settings.db_path)
-        self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
-        self._conn.row_factory = sqlite3.Row
+        self._connections = ThreadLocalConnection(self._db_path)
         self._init_db()
+
+    @property
+    def _conn(self) -> sqlite3.Connection:
+        """The calling thread's connection."""
+        return self._connections.get()
 
     def _init_db(self) -> None:
         """Create tables if they don't exist."""
