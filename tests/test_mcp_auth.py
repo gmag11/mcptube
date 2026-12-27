@@ -4,13 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from datetime import UTC, datetime, timedelta
+from typing import ClassVar
 from unittest.mock import MagicMock, patch
 
+import fastmcp
+import httpx
 import pytest
 from fastmcp.server.auth import AccessToken, MultiAuth
 from fastmcp.server.auth.oauth_proxy import OAuthProxy
+from fastmcp.server.auth.oauth_proxy.models import ClientCode
 from key_value.aio.stores.memory import MemoryStore
+from mcp.server.auth.provider import AuthorizationCode
+from mcp.shared.auth import OAuthClientInformationFull
 from oidc_fake import FakeOIDCServer
 from starlette.testclient import TestClient
 
@@ -19,6 +26,7 @@ from mcptube.config import Settings, settings
 from mcptube.ingestion.youtube import YouTubeExtractor
 from mcptube.llm import LLMClient
 from mcptube.mcp_auth import (
+    MCP_ACCESS_TOKEN_TTL_SECONDS,
     LinkedOIDCProxy,
     PersonalAccessTokenVerifier,
     build_auth_provider,
@@ -426,3 +434,139 @@ class TestOidcMcpAuth:
                 json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
             )
             assert unlinked_after.status_code == 401
+
+
+class TestOidcMcpTokenLifetime:
+    """Short upstream tokens (Authentik defaults to 5 minutes) must not log clients out."""
+
+    SCOPES: ClassVar[list[str]] = ["openid", "profile", "email"]
+
+    def _sign_in(self, provider):
+        """Run the upstream leg over HTTP and exchange the code for MCP tokens."""
+        proxy = provider.server
+        client = OAuthClientInformationFull(
+            client_id="mcp-client", redirect_uris=["http://localhost:1234/callback"]
+        )
+        verifier = "v" * 64
+        url = proxy._build_upstream_authorize_url(
+            "txn", {"scopes": self.SCOPES, "proxy_code_verifier": verifier}
+        )
+        upstream_code = httpx.URL(httpx.get(url).headers["location"]).params["code"]
+
+        async def exchange():
+            async with proxy._upstream_oauth_client() as oauth:
+                idp_tokens = await oauth.fetch_token(
+                    url=proxy._upstream_token_endpoint,
+                    code=upstream_code,
+                    code_verifier=verifier,
+                )
+            common = {
+                "code": "mcp-code",
+                "client_id": "mcp-client",
+                "redirect_uri": "http://localhost:1234/callback",
+                "code_challenge": "",
+                "scopes": self.SCOPES,
+                "expires_at": time.time() + 60,
+            }
+            await proxy._code_store.put(
+                key="mcp-code",
+                value=ClientCode(
+                    **common,
+                    code_challenge_method="S256",
+                    idp_tokens=dict(idp_tokens),
+                    created_at=time.time(),
+                ),
+            )
+            return await proxy.exchange_authorization_code(
+                client,
+                AuthorizationCode(**common, redirect_uri_provided_explicitly=True),
+            )
+
+        return client, asyncio.run(exchange())
+
+    def _linked_provider(self, auth_env, oidc_env):
+        user = auth_env.create_user("alice", "password-123")
+        auth_env.store.link_oidc_identity(
+            user.id, OIDCClient(settings).provider_key, oidc_env.default_subject
+        )
+        provider = build_auth_provider(settings, client_storage=MemoryStore())
+        provider.get_routes(mcp_path="/mcp")
+        return user, provider
+
+    def test_expired_upstream_token_is_refreshed_transparently(self, auth_env, oidc_env):
+        oidc_env.token_ttl = -120  # already expired when issued
+        user, provider = self._linked_provider(auth_env, oidc_env)
+        _, tokens = self._sign_in(provider)
+        assert tokens.refresh_token
+        assert tokens.expires_in == MCP_ACCESS_TOKEN_TTL_SECONDS
+
+        oidc_env.token_ttl = 300
+        access = asyncio.run(provider.verify_token(tokens.access_token))
+        assert access is not None
+        assert access.claims["local_user_id"] == user.id
+        assert oidc_env.refresh_count == 1
+
+        auth_env.set_active("alice", False)
+        assert asyncio.run(provider.verify_token(tokens.access_token)) is None
+
+    def test_client_can_refresh_repeatedly(self, auth_env, oidc_env):
+        oidc_env.token_ttl = 300
+        _, provider = self._linked_provider(auth_env, oidc_env)
+        client, tokens = self._sign_in(provider)
+
+        async def refresh(raw):
+            loaded = await provider.server.load_refresh_token(client, raw)
+            assert loaded is not None
+            return await provider.server.exchange_refresh_token(
+                client, loaded, loaded.scopes
+            )
+
+        for expected in (1, 2):
+            tokens = asyncio.run(refresh(tokens.refresh_token))
+            assert tokens.expires_in == MCP_ACCESS_TOKEN_TTL_SECONDS
+            assert oidc_env.refresh_count == expected
+        assert asyncio.run(provider.verify_token(tokens.access_token)) is not None
+
+    def test_without_offline_access_support_lifetime_stays_upstream(
+        self, auth_env, oidc_env
+    ):
+        oidc_env.scopes_supported = ["openid", "profile", "email"]
+        oidc_env.token_ttl = 300
+        _, provider = self._linked_provider(auth_env, oidc_env)
+        _, tokens = self._sign_in(provider)
+        assert tokens.refresh_token is None
+        assert tokens.expires_in == 300
+
+    def test_configured_offline_access_is_requested_but_not_required(
+        self, auth_env, oidc_env, monkeypatch
+    ):
+        oidc_env.scopes_supported = ["openid", "profile", "email"]
+        monkeypatch.setattr(settings, "oidc_scopes", "openid profile email offline_access")
+        _, provider = self._linked_provider(auth_env, oidc_env)
+        assert provider.required_scopes == self.SCOPES
+        _, tokens = self._sign_in(provider)
+        assert tokens.refresh_token
+
+    def test_session_survives_restart_with_persistent_fastmcp_home(
+        self, auth_env, oidc_env, tmp_path, monkeypatch
+    ):
+        home = tmp_path / "fastmcp"
+        monkeypatch.setattr(fastmcp.settings, "home", home)
+        self._linked_provider(auth_env, oidc_env)
+
+        def start():
+            provider = build_auth_provider(settings)
+            provider.get_routes(mcp_path="/mcp")
+            return provider
+
+        client, tokens = self._sign_in(start())
+        assert any(path.is_file() for path in home.rglob("*"))
+
+        restarted = start()
+        assert asyncio.run(restarted.verify_token(tokens.access_token)) is not None
+        assert (
+            asyncio.run(
+                restarted.server.load_refresh_token(client, tokens.refresh_token)
+            )
+            is not None
+        )

@@ -34,6 +34,7 @@ RUN EXTRAS="."; \
 
 ENV HOME=/home/mcptube \
     MCPTUBE_DATA_DIR=/home/mcptube/.mcptube \
+    FASTMCP_HOME=/home/mcptube/.mcptube/fastmcp \
     MCPTUBE_YTDLP_COOKIES=/home/mcptube/.mcptube/cookies.txt
 
 USER mcptube

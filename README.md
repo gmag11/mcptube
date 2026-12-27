@@ -494,6 +494,8 @@ OIDC is enabled when `MCPTUBE_OIDC_ISSUER_URL`, `MCPTUBE_OIDC_CLIENT_ID` and `MC
 - `{MCPTUBE_PUBLIC_URL}{MCPTUBE_OIDC_REDIRECT_PATH}` (default `/auth/callback`) for dashboard login and account linking.
 - `{MCPTUBE_PUBLIC_URL}{MCPTUBE_OIDC_MCP_REDIRECT_PATH}` (default `/auth/mcp/callback`) for MCP OAuth clients.
 
+For MCP OAuth clients to stay signed in, also add Authentik's `offline_access` scope mapping (*authentik default OAuth Mapping: OpenID 'offline_access'*) to the provider's selected scopes. Authentik access tokens last 5 minutes by default and it only issues refresh tokens for that scope. MCPTube requests it automatically for MCP sign-in when the provider advertises it (restart MCPTube after changing the provider, then sign in again from the MCP client). MCP access tokens then last 1 hour and are renewed until the provider's refresh token expires. The Docker image keeps this OAuth state (encrypted) in the data volume via `FASTMCP_HOME`, so MCP sign-ins survive container recreation.
+
 OIDC identities are **never auto-provisioned or matched by email**. Sign in locally first, open **Account**, and click **Link Authentik** to bind the OIDC subject to your local user. OIDC login (dashboard and MCP OAuth) only succeeds for identities linked to an enabled local user. Unlinking is available from Account with confirmation and keeps local password login working; if an administrator unlinks while local password sign-in is disabled, local sign-in is automatically re-enabled to avoid lockout.
 
 #### MCP authentication (OAuth and bearer token)

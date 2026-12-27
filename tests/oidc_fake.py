@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import secrets
 import threading
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,6 +22,10 @@ class FakeOIDCServer:
         self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         self.other_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         self.codes: dict[str, dict] = {}
+        self.refresh_tokens: dict[str, dict] = {}
+        self.refresh_count = 0
+        self.scopes_supported = ["openid", "profile", "email", "offline_access"]
+        self.token_ttl = 3600
         self.client_id = "client-id"
         self.client_secret = "client-secret"
         self.default_subject = "oidc-user-1"
@@ -52,6 +57,7 @@ class FakeOIDCServer:
                         "token_endpoint": f"{issuer}/token",
                         "jwks_uri": f"{issuer}/jwks",
                         "response_types_supported": ["code"],
+                        "scopes_supported": provider.scopes_supported,
                         "subject_types_supported": ["public"],
                         "id_token_signing_alg_values_supported": ["RS256"],
                         "code_challenge_methods_supported": ["S256"],
@@ -96,18 +102,30 @@ class FakeOIDCServer:
                     return
                 length = int(self.headers.get("Content-Length") or 0)
                 form = parse_qs(self.rfile.read(length).decode())
-                code = (form.get("code") or [""])[0]
-                verifier = (form.get("code_verifier") or [""])[0]
-                record = provider.codes.pop(code, None)
-                if record is None or form.get("grant_type") != ["authorization_code"]:
-                    self._send_json({"error": "invalid_grant"}, 400)
-                    return
-                challenge = base64.urlsafe_b64encode(
-                    hashlib.sha256(verifier.encode("ascii")).digest()
-                ).decode("ascii").rstrip("=")
-                if challenge != record["code_challenge"]:
-                    self._send_json({"error": "invalid_grant", "error_description": "PKCE"}, 400)
-                    return
+                if form.get("grant_type") == ["refresh_token"]:
+                    refresh = (form.get("refresh_token") or [""])[0]
+                    record = provider.refresh_tokens.pop(refresh, None)
+                    if record is None:
+                        self._send_json({"error": "invalid_grant"}, 400)
+                        return
+                    provider.refresh_count += 1
+                    if "scope" in form:
+                        record = {**record, "scope": form["scope"][0]}
+                else:
+                    code = (form.get("code") or [""])[0]
+                    verifier = (form.get("code_verifier") or [""])[0]
+                    record = provider.codes.pop(code, None)
+                    if record is None or form.get("grant_type") != ["authorization_code"]:
+                        self._send_json({"error": "invalid_grant"}, 400)
+                        return
+                    challenge = base64.urlsafe_b64encode(
+                        hashlib.sha256(verifier.encode("ascii")).digest()
+                    ).decode("ascii").rstrip("=")
+                    if challenge != record["code_challenge"]:
+                        self._send_json(
+                            {"error": "invalid_grant", "error_description": "PKCE"}, 400
+                        )
+                        return
                 now = datetime.now(UTC)
                 claims = {
                     "iss": record.get("iss") or provider.issuer,
@@ -115,7 +133,7 @@ class FakeOIDCServer:
                     "sub": record.get("sub") or "oidc-user-1",
                     "nonce": record.get("nonce") or "wrong-nonce",
                     "iat": int(now.timestamp()),
-                    "exp": int((now + timedelta(hours=1)).timestamp()),
+                    "exp": int((now + timedelta(seconds=provider.token_ttl)).timestamp()),
                 }
                 if record.get("email"):
                     claims["email"] = record["email"]
@@ -127,13 +145,19 @@ class FakeOIDCServer:
                 id_token = pyjwt.encode(
                     claims, sign_key, algorithm="RS256", headers={"kid": "test-key"}
                 )
-                self._send_json({
+                payload = {
                     "access_token": "upstream-access-token",
                     "token_type": "Bearer",
-                    "expires_in": 3600,
+                    "expires_in": provider.token_ttl,
                     "scope": "openid profile email",
                     "id_token": id_token,
-                })
+                }
+                # Like Authentik: refresh tokens require the offline_access scope.
+                if "offline_access" in record["scope"].split():
+                    refresh = secrets.token_urlsafe(16)
+                    provider.refresh_tokens[refresh] = record
+                    payload["refresh_token"] = refresh
+                self._send_json(payload)
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.port = self.server.server_address[1]
@@ -149,7 +173,8 @@ class FakeOIDCServer:
         code = f"code-{len(self.codes) + 1}-{base64.urlsafe_b64encode(hashlib.sha256(authorize_url.encode()).digest()).decode()[:8]}"
         record = {
             "code_challenge": query["code_challenge"][0],
-            "nonce": query["nonce"][0],
+            "nonce": (query.get("nonce") or [None])[0],
+            "scope": (query.get("scope") or [""])[0],
         }
         record.update(overrides)
         self.codes[code] = record

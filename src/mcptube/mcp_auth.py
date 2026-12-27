@@ -17,8 +17,19 @@ from mcptube.config import Settings, settings
 logger = logging.getLogger(__name__)
 
 
+OFFLINE_ACCESS_SCOPE = "offline_access"
+
+# Lifetime of the access tokens issued to MCP clients. Every request still
+# revalidates the upstream identity (refreshing it when needed), and FastMCP caps
+# this at the upstream lifetime when the provider issued no refresh token.
+MCP_ACCESS_TOKEN_TTL_SECONDS = 3600
+
+
 def _scopes(config: Settings) -> list[str]:
-    return [scope for scope in config.oidc_scopes.split() if scope]
+    """Scopes required on MCP tokens (offline_access only affects issuance)."""
+    return [
+        scope for scope in config.oidc_scopes.split() if scope != OFFLINE_ACCESS_SCOPE
+    ]
 
 
 class PersonalAccessTokenVerifier(TokenVerifier):
@@ -65,11 +76,39 @@ class LinkedOIDCProxy(OIDCProxy):
         *,
         store: AuthStore,
         provider_key: str,
+        request_offline_access: bool = False,
         **kwargs: Any,
     ) -> None:
         self.store = store
         self.provider_key = provider_key
         super().__init__(**kwargs)
+        advertised = self.oidc_config.scopes_supported or []
+        self._request_offline_access = (
+            request_offline_access or OFFLINE_ACCESS_SCOPE in advertised
+        )
+        if not self._request_offline_access:
+            logger.warning(
+                "The OIDC provider does not advertise the offline_access scope; MCP "
+                "clients may get no refresh token and have to sign in again when the "
+                "provider's access token expires."
+            )
+
+    def _build_upstream_authorize_url(
+        self, txn_id: str, transaction: dict[str, Any]
+    ) -> str:
+        # Providers such as Authentik only issue refresh tokens for offline_access.
+        # Ask for it upstream without requiring MCP clients to request it.
+        if self._request_offline_access:
+            scopes = list(transaction.get("scopes") or self.required_scopes or [])
+            if OFFLINE_ACCESS_SCOPE not in scopes:
+                scopes.append(OFFLINE_ACCESS_SCOPE)
+            transaction = {**transaction, "scopes": scopes}
+        return super()._build_upstream_authorize_url(txn_id, transaction)
+
+    def _prepare_scopes_for_upstream_refresh(self, scopes: list[str]) -> list[str]:
+        # Omitting scope keeps everything originally granted (RFC 6749 section 6),
+        # including offline_access, which the client-facing scopes may lack.
+        return []
 
     async def verify_token(self, token: str) -> AccessToken | None:
         result = await super().verify_token(token)
@@ -124,6 +163,8 @@ def build_auth_provider(
         oidc_proxy = LinkedOIDCProxy(
             store=store,
             provider_key=issuer,
+            request_offline_access=OFFLINE_ACCESS_SCOPE in cfg.oidc_scopes.split(),
+            fastmcp_access_token_expiry_seconds=MCP_ACCESS_TOKEN_TTL_SECONDS,
             config_url=f"{issuer}/.well-known/openid-configuration",
             client_id=cfg.oidc_client_id,
             client_secret=cfg.oidc_client_secret,

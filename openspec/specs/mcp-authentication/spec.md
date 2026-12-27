@@ -32,6 +32,10 @@ When OIDC is configured and authentication is enabled, the system SHALL support 
 - **WHEN** a local user unlinks their OIDC identity
 - **THEN** future MCP OAuth authorization for that identity is denied
 
+#### Scenario: Short-lived upstream token is renewed
+- **WHEN** the OIDC provider supports `offline_access` and its access token expires during an MCP OAuth session
+- **THEN** the client holds a refresh token and the server renews the upstream token without a new interactive sign-in, while still rejecting unlinked or disabled users
+
 ### Requirement: MCP bearer personal access token
 The system SHALL accept a valid personal access token as an `Authorization: Bearer` credential for `/mcp`, resolving it to the token's owning enabled local user.
 
